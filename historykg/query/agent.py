@@ -194,8 +194,12 @@ def _page(result, offset, quota, single_row_quota, continuation):
     end = offset + len(page["items"])
     omitted = end == offset and end < len(items)
     if omitted:
-        page["output_status"] = "row_too_large_for_batch"
-        end += 1
+        max_solo = MAX_TOOL_CHARACTERS - 128 - overhead
+        if len(gateway.canonical(items[offset])) + 1 > max_solo:
+            page["output_status"] = "row_too_large_for_batch"
+            end += 1
+        else:
+            page["output_status"] = "retry_in_solo_continuation"
     if end < len(items):
         page["continuation"] = continuation(end)
         if not omitted:

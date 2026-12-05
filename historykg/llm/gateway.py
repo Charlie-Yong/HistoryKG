@@ -390,7 +390,10 @@ def _run_locked(
                 continue  # A provider refusal is not a completed model attempt.
             consumed += index >= retry_from
             usage = record.get("usage") or {}
-            if all(isinstance(usage.get(k), int) for k in ("prompt_tokens", "completion_tokens")):
+            if all(
+                isinstance(usage.get(k), int) and usage[k] >= 0
+                for k in ("prompt_tokens", "completion_tokens")
+            ):
                 result["usage"]["known_usage_attempts"] += 1
                 for key in ("prompt_tokens", "completion_tokens"):
                     result["usage"][key] += usage[key]
@@ -413,7 +416,8 @@ def _run_locked(
             attempt_body.update(model=BAILIAN_FLASH,
                                 enable_thinking=attempt_body["thinking"]["type"] == "enabled")
         prior = attempts[-1] if attempts else {}
-        if prior.get("error") and 200 <= prior.get("http_status", 0) < 300:
+        prior_status = prior.get("http_status")
+        if prior.get("error") and isinstance(prior_status, int) and 200 <= prior_status < 300:
             attempt_body["messages"].append(
                 {
                     "role": "user",

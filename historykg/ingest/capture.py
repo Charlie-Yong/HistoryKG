@@ -28,6 +28,16 @@ from historykg.io import (
 )
 
 
+def _is_release_endpoint(url: str, endpoint: str) -> bool:
+    parts = urlsplit(url)
+    base = parts._replace(query="", fragment="").geturl()
+    return base == endpoint or (
+        parts.scheme == "https"
+        and parts.netloc == "api.github.com"
+        and bool(re.fullmatch(r"/repositories/\d+/releases", parts.path))
+    )
+
+
 def _complete_release_pages(endpoint, pages):
     """Require a captured chain from page one through a recorded tail response."""
     for first in pages:
@@ -45,10 +55,9 @@ def _complete_release_pages(endpoint, pages):
             next_url = response.links.get("next", {}).get("url")
             if not next_url:
                 return True
-            parts = urlsplit(next_url)
-            if parts._replace(query="", fragment="").geturl() != endpoint:
+            if not _is_release_endpoint(next_url, endpoint):
                 break
-            key = tuple(sorted(parse_qsl(parts.query)))
+            key = tuple(sorted(parse_qsl(urlsplit(next_url).query)))
     return None
 
 
@@ -110,7 +119,9 @@ def map_capture(
             )
             sources.append(item)
             continue
-        if endpoint == release_endpoint and isinstance(payload, list) and all(
+        if _is_release_endpoint(response["url"], release_endpoint) and isinstance(
+            payload, list
+        ) and all(
             isinstance(row, dict) and isinstance(row.get("tag_name"), str) for row in payload
         ):
             release_pages[tuple(sorted(parse_qsl(parts.query)))] = response.get("headers")

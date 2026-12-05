@@ -135,7 +135,7 @@ def verify_upstream_paths(name, body, sources, user):
 
     reviewed = False
     if name.endswith(".jsonl"):
-        rows = [json.loads(line) for line in body.splitlines() if line]
+        rows = [json.loads(line) for line in body.split("\n") if line]
         for row in rows:
             allowed(row, "text" if name.endswith("/sources.jsonl") else "quote")
         return "\\n".join(json.dumps(row, ensure_ascii=False) for row in rows), reviewed
@@ -151,7 +151,9 @@ def scan_zip(path, roster=None):
         sources = {}
         for name in ("frozen/sources.jsonl", "frozen/p3/sources.jsonl"):
             if name in archive.namelist():
-                for line in archive.read(name).splitlines():
+                for line in archive.read(name).split(b"\n"):
+                    if not line:
+                        continue
                     row = json.loads(line)
                     sources[row["source_id"]] = row
         return scan(((i.filename, archive.read(i)) for i in archive.infolist()),
