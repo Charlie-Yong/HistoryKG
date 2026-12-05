@@ -1,0 +1,176 @@
+{
+  "group": "G",
+  "title": "跨实体多跳聚合与架构演化公平配对盲测（ItsDangerous 5 题 + Blinker 3 题）",
+  "locked_at": "2026-12-05T17:20:00+08:00",
+  "arms": ["kg_agent", "text_agent"],
+  "questions": [
+    {
+      "id": "G1",
+      "repo": "itsdangerous",
+      "family": "release_delta_aggregate",
+      "max_score": 3,
+      "question": "对比 ItsDangerous 2.1.2 与 2.2.0 两个正式版：在 2.1.2 之后新增并合入 2.2.0 的核心功能/架构改动 PR（不含机器人依赖升级）有哪些？请至少覆盖构建系统迁移、Python 版本兼容变更、弃用与泛型类型改进这四类改动中的 4 个具体已合并 PR，给出 PR 编号、官方合并状态及可核对出处。",
+      "rubric": [
+        {
+          "points": 1,
+          "fact": "识别构建迁移 PR（PR#326 switch to pyproject.toml 和/或 PR#348 switch to flit build backend）并给出官方合并出处。"
+        },
+        {
+          "points": 1,
+          "fact": "识别兼容性与弃用 PR（PR#372 drop support for Python 3.7 与 PR#371 deprecate __version__）并给出官方合并出处。"
+        },
+        {
+          "points": 1,
+          "fact": "识别类型/泛型改进 PR（PR#373 / PR#374 / PR#377 至少其一）且确认上述改动均在 2.1.2 之后合入 2.2.0 正式版，附可核对出处。"
+        }
+      ]
+    },
+    {
+      "id": "G2",
+      "repo": "itsdangerous",
+      "family": "release_delta_aggregate",
+      "max_score": 3,
+      "question": "在 ItsDangerous 从 2.0.1 演进到 2.1.0 正式版之间，新增合入了哪些非依赖升版的核心代码与兼容性改动 PR（重点核对异常链改造、放弃旧 Python 版本、移除废弃代码三项）？请给出各自 PR 编号、官方合并状态以及 2.1.0 的正式发布时间，附出处。",
+      "rubric": [
+        {
+          "points": 1,
+          "fact": "识别 PR#267（use exception chaining）为已合并 PR 并附官方合并出处。"
+        },
+        {
+          "points": 1,
+          "fact": "识别 PR#272（drop Python 3.6）为已合并 PR 并附官方合并出处。"
+        },
+        {
+          "points": 1,
+          "fact": "识别 PR#273（remove deprecated code，已合并）并给出 2.1.0 官方正式发布 UTC 时间 2022-02-18T03:45:57Z，附出处。"
+        }
+      ]
+    },
+    {
+      "id": "G3",
+      "repo": "itsdangerous",
+      "family": "file_ast_and_evolution",
+      "max_score": 3,
+      "question": "请围绕核心文件 src/itsdangerous/signer.py 做一次架构考古：在默认分支快照中，它导入了哪些同仓模块、又被哪些同仓源码与测试模块导入？历史上哪些已合并 PR 改动过该文件，请列出至少 3 个代表性 PR（涵盖密钥轮换、允许 salt=None、类型或 FIPS 支持等）并附出处。",
+      "rubric": [
+        {
+          "points": 1,
+          "fact": "准确给出默认分支中 src/itsdangerous/signer.py 导入的同仓模块：src/itsdangerous/encoding.py 与 src/itsdangerous/exc.py，附出处。"
+        },
+        {
+          "points": 1,
+          "fact": "准确给出默认分支中导入 signer.py 的核心源码模块（__init__.py、serializer.py、timed.py）及测试模块（test_signer.py/test_serializer.py/test_timed.py），附出处。"
+        },
+        {
+          "points": 1,
+          "fact": "列出至少 3 个真实改动过 src/itsdangerous/signer.py 的已合并 PR（来自 #107/#113/#141/#149/#156/#186/#241/#373/#378），附官方合并出处。"
+        }
+      ]
+    },
+    {
+      "id": "G4",
+      "repo": "itsdangerous",
+      "family": "global_rejected_decisions",
+      "max_score": 3,
+      "question": "回顾 ItsDangerous 整个冻结历史，维护者曾经明确拒绝或未合并过哪些涉及核心签名、序列化、加密或旧依赖行为的特性提案？请至少列举 3 项不同议题，分别给出对应的 Issue/PR 编号、官方状态以及维护者拒绝或维持现状的原话理由，并附出处。",
+      "rubric": [
+        {
+          "points": 1,
+          "fact": "列举至少 3 项不同且真实存在的被拒/未合并核心提案（如 Issue#224 加密载荷、Issue#145/PR#78 默认 SHA-1、PR#250 指定签名时间戳、PR#63 早期去 simplejson、PR#39 JWS/JWT 调整、PR#397 SPDX 等）。"
+        },
+        {
+          "points": 1,
+          "fact": "准确报告每项提案的官方关闭/未合并状态并附官方状态引文。"
+        },
+        {
+          "points": 1,
+          "fact": "准确引用每项提案的维护者拒绝或维持现状的原话理由并附原文引文。"
+        }
+      ]
+    },
+    {
+      "id": "G5",
+      "repo": "itsdangerous",
+      "family": "deleted_file_lifecycle",
+      "max_score": 3,
+      "question": "构建文件 setup.py 在默认分支中已经不存在了。请追溯它历史上经历了哪些代表性已合并改动 PR（至少列出 3 个不同阶段的已合并 PR，必须包含最终将其删除并迁移到 pyproject.toml 的那次合并），核实它在默认分支中已不存在，并说明删除它最早随哪个正式版发布，附出处。",
+      "rubric": [
+        {
+          "points": 1,
+          "fact": "列出至少 3 个真实改动 setup.py 的已合并 PR（来自 #58/#98/#103/#104/#105/#113/#149/#326，必须含 PR#326）并附官方合并出处。"
+        },
+        {
+          "points": 1,
+          "fact": "用默认分支文件树或 PR#326 补丁（D setup.py）证实 setup.py 已删除且不在默认分支。"
+        },
+        {
+          "points": 1,
+          "fact": "用 Git 核验证实 PR#326 最早随正式版 2.2.0 发布且 2.1.2 不包含。"
+        }
+      ]
+    },
+    {
+      "id": "G6",
+      "repo": "blinker",
+      "family": "release_delta_aggregate",
+      "max_score": 3,
+      "question": "在 Blinker 从 1.7.0 到 1.8.0 正式版之间，新增合入了哪些核心功能、弃用或重构 PR（不含纯依赖升版）？请至少指出 4 个不同的已合并 PR 及其主题（如弃用 __version__、简化 weakref、暴露默认 namespace、弃用 WeakNamespace 等），并核对 1.8.0 的官方发布时间，附出处。",
+      "rubric": [
+        {
+          "points": 1,
+          "fact": "指出 1.7.0→1.8.0 间至少 4 个不同的核心已合并 PR（来自 PR#139/#141/#142/#144/#145/#146）及准确主题。"
+        },
+        {
+          "points": 1,
+          "fact": "给出所列 PR 的官方合并状态出处。"
+        },
+        {
+          "points": 1,
+          "fact": "给出 Blinker 1.8.0 官方正式发布 UTC 时间 2024-04-27T18:04:24Z 并附出处。"
+        }
+      ]
+    },
+    {
+      "id": "G7",
+      "repo": "blinker",
+      "family": "official_closes_vs_claims_audit",
+      "max_score": 3,
+      "question": "按 Blinker 的冻结资料，盘点仓库中所有存在 GitHub GraphQL 官方关闭记录（Closes）的 PR-Issue 关联，并指出哪一个 PR 只在正文里声称关闭（ClaimsToClose）却没有官方关闭记录。核对这几个 PR 的官方合并状态，并说明为什么不能把正文里的 closes #N 直接等同于官方关闭，附出处。",
+      "rubric": [
+        {
+          "points": 1,
+          "fact": "列出全部 5 对 GraphQL 官方 Closes 关联：PR#41→Issue#46、PR#63→Issue#61、PR#83→Issue#30、PR#141→Issue#128、PR#174→Issue#173，附官方/GraphQL 出处。"
+        },
+        {
+          "points": 1,
+          "fact": "识别 PR#57→Issue#56 仅有正文 ClaimsToClose 而无官方 Closes，并证实 PR#57 为 closed 且 merged=false。"
+        },
+        {
+          "points": 1,
+          "fact": "对比 PR#41（官方 Closes、merged=true）与 PR#57（未合并却自称关闭），讲清 ClaimsToClose 不等于官方 Closes。"
+        }
+      ]
+    },
+    {
+      "id": "G8",
+      "repo": "blinker",
+      "family": "cross_history_rejected_and_ast",
+      "max_score": 3,
+      "question": "在 Blinker 历史上，社区多次围绕“信号接收者的调用顺序（ordered dispatch / receiver call order）”提出变更建议或报告问题。维护者对此一贯的立场与理由是什么？请找出至少 2 个相关的历史 PR/Issue 编号与官方状态；另外，核心文件 src/blinker/base.py 在默认分支中导入了哪个同仓模块、又被哪个同仓模块导入？请附出处。",
+      "rubric": [
+        {
+          "points": 1,
+          "fact": "找出至少 2 个相关历史记录（来自 PR#34、PR#86、Issue#179）并给出官方关闭/未合并状态出处。"
+        },
+        {
+          "points": 1,
+          "fact": "准确总结维护者一贯立场与理由（默认不保证接收者调用顺序，拒绝为基类引入有序分发）并附原文出处。"
+        },
+        {
+          "points": 1,
+          "fact": "准确指出默认分支中 src/blinker/base.py 导入 src/blinker/_utilities.py，并被 src/blinker/__init__.py 导入，附出处。"
+        }
+      ]
+    }
+  ]
+}

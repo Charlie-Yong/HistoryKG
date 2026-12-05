@@ -1106,6 +1106,121 @@ def _agent_query(req, cfg, base, mode):
     return QueryResult_v1(**base)
 
 
+def explore_graph(
+    dataset_id: str,
+    *,
+    entity_ref: str | None = None,
+    scope: str | None = None,
+    pattern: str | None = None,
+    since_ref: str | None = None,
+    offset: int = 0,
+    config: dict | None = None,
+) -> dict:
+    """Zero-LLM offline graph explorer for overview, aggregate, and inventory views."""
+    import json
+    from collections import Counter
+
+    from .agent_tools import GraphToolbox
+
+    cfg = settings(config)
+    with GraphStore(cfg) as store:
+        graph = store
+        meta = store.dataset_meta(dataset_id) if hasattr(store, "dataset_meta") else None
+        if meta is None:
+            meta = graph = store.snapshot(dataset_id)
+        if meta is None:
+            raise ValueError("数据集尚未就绪或不存在")
+        manifest = meta["manifest"]
+        dataset_dir = Path(cfg.get("dataset_dir") or meta["dataset_dir"])
+        if cfg.get("dataset_dir") and read_json(dataset_dir / "manifest.json") != manifest:
+            raise ValueError("输入目录与已冻结图库版本不一致")
+        if not meta.get("retrieval_index"):
+            raise ValueError("数据集缺少冻结讨论索引，请从冻结包重新导入（load）。")
+        scoped_url = verify_index(
+            cfg.get("database_url"), meta["retrieval_index"], dataset_id, dataset_dir,
+        )
+        if not has_frozen_sources(scoped_url):
+            raise ValueError("数据集缺少冻结原文索引，请从冻结包重新导入（load）。")
+        toolbox = GraphToolbox(
+            graph, scoped_url, dataset_dir, manifest=manifest, ablation_mode="kg_agent"
+        )
+        repo = manifest["repo"]
+        if entity_ref is not None:
+            res = toolbox.inspect_graph_entity(
+                [entity_ref], view="aggregate", since_ref=since_ref, offset=offset
+            )
+            return {
+                "dataset_id": dataset_id, "repo": repo, "mode": "aggregate",
+                "item": res["items"][0], "evidence": list(toolbox.evidence_pool),
+            }
+        if scope in {"releases", "files", "decisions"}:
+            res = toolbox.list_project_inventory(scope, pattern=pattern, offset=offset)
+            return {
+                "dataset_id": dataset_id, "repo": repo, "mode": "inventory",
+                "result": res, "evidence": list(toolbox.evidence_pool),
+            }
+        # Overview: fast counts + top hubs from Neo4j or in-memory package, zero LLM calls.
+        if isinstance(graph, dict):
+            entity_counts = dict(Counter(e["type"] for e in graph["entities"]))
+            relation_counts = dict(Counter(r["type"] for r in graph["relations"]))
+            dec_counts = dict(Counter(
+                e["properties"].get("status") or "unknown"
+                for e in graph["entities"] if e["type"] == "Decision"
+            ))
+            dev_prs = Counter()
+            by_id = {e["id"]: e for e in graph["entities"]}
+            for r in graph["relations"]:
+                if r["type"] in {"Authored", "Merged"} and r["from_id"] in by_id:
+                    login = by_id[r["from_id"]]["properties"].get("login")
+                    if login:
+                        dev_prs[login] += 1
+            top_devs = [{"login": k, "pr_events": v} for k, v in dev_prs.most_common(10)]
+        else:
+            entity_counts = {
+                r["t"]: r["c"] for r in graph.run(
+                    "MATCH (n:HGEntity {dataset_id:$d}) RETURN n.kind AS t, count(*) AS c",
+                    d=dataset_id,
+                ) if r["t"]
+            }
+            relation_counts = {
+                r["t"]: r["c"] for r in graph.run(
+                    "MATCH (:HGRecord {dataset_id:$d})-[r]->(:HGRecord {dataset_id:$d}) "
+                    "WHERE r.dataset_id=$d RETURN type(r) AS t, count(*) AS c",
+                    d=dataset_id,
+                )
+            }
+            dec_counts = dict(Counter(
+                e["properties"].get("status") or "unknown"
+                for e in graph.fetch_entities(dataset_id, types=["Decision"])
+            ))
+            top_devs = []
+            for r in graph.run(
+                "MATCH (d:HGEntity {dataset_id:$d, kind:'Developer'})-[r:Authored|Merged]->"
+                "(p:HGEntity {dataset_id:$d}) WHERE r.dataset_id=$d "
+                "RETURN d.record AS rec, count(r) AS c ORDER BY c DESC LIMIT 10",
+                d=dataset_id,
+            ):
+                login = json.loads(r["rec"]).get("properties", {}).get("login")
+                if login:
+                    top_devs.append({"login": login, "pr_events": r["c"]})
+        releases = [r["tag_name"] for r in reversed(toolbox.formal_releases())]
+        tree = toolbox.file_tree()
+        sample_files = (
+            [p for p in tree[1] if p.endswith(".py")][:30] if tree else []
+        )
+        return {
+            "dataset_id": dataset_id, "repo": repo,
+            "retrieved_at": manifest.get("retrieved_at"),
+            "mode": "overview",
+            "entity_counts": entity_counts,
+            "relation_counts": relation_counts,
+            "official_releases": releases,
+            "decision_status_counts": dec_counts,
+            "top_developers": top_devs,
+            "sample_files": sample_files,
+        }
+
+
 def query(request, *, config: dict | None = None) -> QueryResult_v1:
     """Return an evidenced answer, or original passages for local lookup."""
     started, cfg = time.perf_counter(), settings(config)

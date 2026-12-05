@@ -177,7 +177,7 @@ def instant(value):
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
-def _array_objects(text):
+def array_objects(text):
     """Decode each top-level JSON object while retaining its exact source span."""
     if not text.lstrip().startswith("["):
         return
@@ -203,7 +203,7 @@ def release_records(sources, repo, cutoff):
     for source in sources:
         if source["kind"] != "api_response" or source["url"].split("?")[0] != url:
             continue
-        for row, start, end in _array_objects(source["text"]):
+        for row, start, end in array_objects(source["text"]):
             published = instant(row.get("published_at"))
             if (
                 published
@@ -240,7 +240,7 @@ def official_closure_passages(package, paths, subject_ids):
                 != "https://api.github.com/graphql"
             ):
                 continue
-            for row, start, end in _array_objects(item["quote"]):
+            for row, start, end in array_objects(item["quote"]):
                 if graphql_issue_closed_by(row, repo, issue, pr):
                     start, end = start + item["start"], end + item["start"]
                     passages[(source["source_id"], start, end)] = fragment(
@@ -461,7 +461,7 @@ def targeted_paths(package, identities, intent, depth, limit):
     return paths[:limit]
 
 
-def _index_git_ancestry(sources):
+def index_git_ancestry(sources):
     tips, walks, parents = {}, {}, {}
     for source in sources:
         meta = source.get("git_metadata") or {}
@@ -481,7 +481,7 @@ def _index_git_ancestry(sources):
     return tips, walks, parents
 
 
-def _ancestry_record(index_data, row, merge_sha):
+def ancestry_record(index_data, row, merge_sha):
     tips, walks, parents = index_data
     tag = row["tag_name"]
     tip = tips.get(tag)
@@ -512,9 +512,9 @@ def _ancestry_record(index_data, row, merge_sha):
 
 def ancestry_fragments(sources, releases, merge_sha):
     """Check each frozen single-tag walk. Prove negative walks closed with parent records."""
-    index_data = _index_git_ancestry(sources)
+    index_data = index_git_ancestry(sources)
     for row, *_ in releases:
-        record = _ancestry_record(index_data, row, merge_sha)
+        record = ancestry_record(index_data, row, merge_sha)
         if record is not None:
             yield record[1]
 
@@ -846,12 +846,12 @@ def historical_passages(
 
         latest_idx = len(releases) - 1 if releases else None
         if sorted_commits and releases:
-            index_data = _index_git_ancestry(sources)
+            index_data = index_git_ancestry(sources)
             for sha in sorted_commits:
                 status_by_idx: dict[int, bool] = {}
                 frags_by_idx: dict[int, dict] = {}
                 for idx, rec in enumerate(releases):
-                    record = _ancestry_record(index_data, rec[0], sha)
+                    record = ancestry_record(index_data, rec[0], sha)
                     if record is None:
                         continue
                     contains, frag = record

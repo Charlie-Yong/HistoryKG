@@ -389,6 +389,70 @@ def test_inspect_graph_aggregate_supports_release_file_and_developer(toolbox):
     assert dec["view"] == "aggregate" and "graph_edges" in dec
 
 
+def test_aggregate_release_delta_file_ast_project_and_decision_links(frozen_agent_data):
+    graph, scoped, directory, manifest = frozen_agent_data
+    # Add Release:1.0 baseline (old_commit0..13) and bidirectional Imports edges.
+    graph["entities"].extend([
+        {"id": "rel10", "type": "Release", "properties": {"tag": "1.0"}},
+        {
+            "id": "helper_file", "type": "File",
+            "properties": {"path": "src/helper.py", "commit_sha": HEAD},
+        },
+        {
+            "id": "caller_file", "type": "File",
+            "properties": {"path": "src/caller.py", "commit_sha": HEAD},
+        },
+    ])
+    graph["relations"].extend([
+        {
+            "id": "reachable_sha_11", "type": "ReachableIn",
+            "from_id": "sha", "to_id": "release", "evidence_ids": [],
+        },
+        {
+            "id": "imp_out", "type": "Imports",
+            "from_id": "file", "to_id": "helper_file", "evidence_ids": [],
+        },
+        {
+            "id": "imp_in", "type": "Imports",
+            "from_id": "caller_file", "to_id": "file", "evidence_ids": [],
+        },
+    ])
+    for i in range(14):
+        graph["relations"].append({
+            "id": f"r10_{i}", "type": "ReachableIn", "from_id": f"old_commit{i}", "to_id": "rel10",
+            "evidence_ids": [],
+        })
+    box = make_toolbox((graph, scoped, directory, manifest))
+    rel = box.inspect_graph_entity(["Release:1.1"], view="aggregate")["items"][0]
+    assert rel["delta_since"] == "Release:1.0"
+    assert rel["delta_commit_count"] == 1
+    assert rel["reachable_commit_count"] == 15
+    assert rel["total_pull_requests"] == 1
+    assert any("PR#7" in entry for entry in rel["pr_index"])
+    assert rel["decisions"][0]["linked_ref"] == "PR#7"
+    assert rel["passages"]
+
+    file_agg = box.inspect_graph_entity(["File:src/clock.py"], view="aggregate")["items"][0]
+    assert file_agg["defined_functions"][0]["qualified_name"] == "Clock.utc"
+    assert file_agg["imports_files"] == ["src/helper.py"]
+    assert file_agg["imported_by_files"] == ["src/caller.py"]
+    assert file_agg["decisions"][0]["linked_ref"] == "PR#7"
+    assert file_agg["passages"]
+
+    dev_agg = box.inspect_graph_entity(["Developer:P4"], view="aggregate")["items"][0]
+    assert dev_agg["passages"] and dev_agg["decisions"][0]["linked_ref"] == "PR#7"
+
+    proj_agg = box.inspect_graph_entity(["Project"], view="aggregate")["items"][0]
+    assert proj_agg["official_closes_count"] == 1 and proj_agg["claims_to_close_count"] == 1
+    assert proj_agg["official_closes"][0]["pr"] == "PR#7"
+    claim_row = proj_agg["claims_to_close"][0]
+    assert claim_row["pr"] == "PR#8" and claim_row["merged"] is False
+    assert proj_agg["passages"]
+
+    inv = box.list_project_inventory("decisions", "accepted")
+    assert inv["items"][0]["linked_refs"] == ["PR#7"]
+
+
 @pytest.mark.parametrize("mode", ["kg_agent", "text_agent"])
 def test_thread_cross_resolution_and_frozen_discussion_counts(frozen_agent_data, mode):
     box = make_toolbox(frozen_agent_data, mode)

@@ -50,8 +50,13 @@ Git 输出当作结论。如证据不足，用 gaps 说明。用用户的语言�
 GRAPH_PROMPT = """涉及无编号线索、跨实体多跳关联（Issue↔PR↔Commit↔Release/File/Decision）、
 多提案对比或影响面聚合时，优先用 inspect_graph_entity 一步读出
 Neo4j 关系与可引用原文；发布日期清单和文件树盘点拿到证据后可以直接作答。
-已锁定单一 PR 且仅需核对补丁或版本清单时可直接取证；跨实体聚合可使用
-view="aggregate"。界面会据此展示“查证轨迹”和 Neo4j 关系图。
+已锁定单一 PR 且仅需核对补丁或版本清单时可直接取证。
+涉及跨版本变化（某正式版相对上一正式版新增了哪些改动，传 since_ref 或默认自动算增量）、
+文件全生命周期与 AST 函数/导入依赖（File:路径）、开发者影响面（Developer:账号）或
+全仓官方 Closes 与 ClaimsToClose 盘点（Project）时，优先用 inspect_graph_entity 的
+view="aggregate" 一步拉齐；盘点全局已采纳或被拒绝的设计提案时优先用
+list_project_inventory(scope="decisions", pattern="rejected" 或关键词)。
+界面会据此展示“查证轨迹”和 Neo4j 关系图。
 共享文件或标题相似只提示比较。实体类型使用
 Project、Release、Issue、PullRequest、Commit、File、Function、Developer、Decision。
 """
@@ -301,8 +306,14 @@ def _execute_batch(action, toolbox, step, continuations):
         output.append({"tool": call.tool, **page})
         remaining -= len(gateway.canonical(output[-1])) + 1
         trace_calls.append({
-            "tool": call.tool, "args": call.args, "entities": page.get("entity_count", 0),
-            "paths": sum("path_key" in row for row in page["items"]),
+            "tool": call.tool, "args": call.args,
+            "entities": page.get("entity_count") or sum(
+                len(row.get("graph_nodes") or ()) for row in page["items"]
+            ),
+            "paths": sum(
+                1 if "path_key" in row else len(row.get("graph_edges") or ())
+                for row in page["items"]
+            ),
             "passages": len(set(_visible_rows([page]))),
             "duration_ms": round((time.perf_counter() - started) * 1000, 3),
             **({"error": page["error"]} if "error" in page else {}),
@@ -320,6 +331,7 @@ def investigate(request, toolbox, *, config, output_root, max_steps=6, runner=No
     budget = {"mode": "provider_balance", **(config.get("budget") or {})}
     history, trace, usage = [], [], {}
     visible_ever, path_keys, continuations = set(), set(), {}
+    agg_nodes, agg_edges = {}, {}
     shown_quotes = set()
     final, last_run, error = None, None, None
     transient_retries = 1
@@ -436,6 +448,13 @@ def investigate(request, toolbox, *, config, output_root, max_steps=6, runner=No
                 tuple(item["path_key"]) for result in results for item in result["items"]
                 if "path_key" in item
             )
+            for result in results:
+                for item in result["items"]:
+                    for node in item.get("graph_nodes") or ():
+                        agg_nodes.setdefault(node["ref"], node)
+                    for edge in item.get("graph_edges") or ():
+                        ekey = (edge["from"], edge["to"], edge["type"])
+                        agg_edges.setdefault(ekey, edge)
             history.append({"action": accepted.model_dump(), "results": results})
         row["duration_ms"] = round((time.perf_counter() - round_start) * 1000, 3)
         trace.append(row)
@@ -443,6 +462,24 @@ def investigate(request, toolbox, *, config, output_root, max_steps=6, runner=No
             break
 
     paths = [toolbox.paths[key] for key in sorted(path_keys)]
+    from .agent_tools import EDGE_SOURCES, entity_properties_text, entity_ref
+    sub_nodes, sub_edges = dict(agg_nodes), dict(agg_edges)
+    for path in paths:
+        by_id = {e["id"]: e for e in path.get("entities", [])}
+        for ent in path.get("entities", []):
+            ref = entity_ref(ent)
+            sub_nodes.setdefault(ref, {
+                "id": ent["id"], "ref": ref, "type": ent["type"],
+                "label": (entity_properties_text(ent) or ent["id"])[:42],
+            })
+        for rel in path.get("relations", []):
+            src, dst = by_id.get(rel["from_id"]), by_id.get(rel["to_id"])
+            if src and dst:
+                ekey = (entity_ref(src), entity_ref(dst), rel["type"])
+                sub_edges.setdefault(ekey, {
+                    "from": ekey[0], "to": ekey[1], "type": ekey[2],
+                    "trust_tier": EDGE_SOURCES.get(ekey[2], ""),
+                })
     evidence = {eid: toolbox.path_evidence[eid] for eid in sorted({
         eid for path in paths for eid in path["evidence_ids"]
     })}
@@ -461,6 +498,7 @@ def investigate(request, toolbox, *, config, output_root, max_steps=6, runner=No
     return {
         "status": "error" if error else "ok" if claims else "empty",
         "claims": claims, "evidence": list(evidence.values()), "paths": paths,
+        "graph_subgraph": {"nodes": list(sub_nodes.values()), "edges": list(sub_edges.values())},
         "gaps": final.gaps or ([] if claims else ["已读冻结证据不足以支持回答"]) if final else [],
         "error": {"code": error, "run_id": last_run} if error else None,
         "usage": usage, "model_run_id": last_run, "investigation_trace": trace,

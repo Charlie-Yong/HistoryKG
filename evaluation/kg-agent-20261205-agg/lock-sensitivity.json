@@ -1,0 +1,52 @@
+{
+  "group": "S_FN",
+  "title": "PROMPT_V2 heldout20 非机器人漏抽 Decision 的下游问答敏感度审计（4 题）",
+  "locked_at": "2026-12-05T17:20:00+08:00",
+  "repo": "itsdangerous",
+  "questions": [
+    {
+      "id": "FN1",
+      "source_issue": 83,
+      "fn_type": "v2_status_mismatch_proposed_vs_accepted",
+      "max_score": 2,
+      "question": "ItsDangerous 中有人反映 API 文档页面缺少 TimedJSONWebSignatureSerializer，维护者当时是怎么回复和承诺处理的？请给出 Issue 编号、官方状态和原话出处。",
+      "rubric": [
+        {"points": 1, "fact": "定位 Issue#83 及其官方关闭状态，附出处。"},
+        {"points": 1, "fact": "引用维护者 davidism 原话“This will be handled in the next release.”说明将在下一版本处理。"}
+      ]
+    },
+    {
+      "id": "FN2",
+      "source_issue": 28,
+      "fn_type": "missed_by_both_v1_and_v2",
+      "max_score": 2,
+      "question": "ItsDangerous 早期有人报告修改签名 base64 末尾某些字符时校验仍然通过，担心存在安全问题。维护者和社区当时为什么认为这不算安全漏洞并决定不改行为关闭该 Issue？请给出编号和原话出处。",
+      "rubric": [
+        {"points": 1, "fact": "定位 Issue#28 及其官方关闭状态，附出处。"},
+        {"points": 1, "fact": "引用维护者/讨论原话说明改动的只是 base64 传输格式（transport format）而非 payload，验证签名目的是防止载荷被篡改，因此不视为安全问题并关闭。"}
+      ]
+    },
+    {
+      "id": "FN3",
+      "source_issue": 62,
+      "fn_type": "missed_by_both_v1_and_v2",
+      "max_score": 2,
+      "question": "在 ItsDangerous 中，有人给 TimestampSigner 指定 sep='-' 作为分隔符时出现异常。维护者修复该问题后，为什么明确表示不把这次修复视作 API 破坏性变更（API breakage）？请给出 Issue 编号和原话出处。",
+      "rubric": [
+        {"points": 1, "fact": "定位 Issue#62 及其官方关闭状态，附出处。"},
+        {"points": 1, "fact": "引用维护者 untitaker 原话说明已按讨论修复，且因该用法此前从未正常工作（never worked），因此不视为 API breakage。"}
+      ]
+    },
+    {
+      "id": "FN4",
+      "source_issue": 193,
+      "fn_type": "missed_by_both_v1_and_v2",
+      "max_score": 2,
+      "question": "Python 3.9 发布后有人提议在 ItsDangerous 的 CI 中加入 Python 3.9，维护者最初在 Issue 里提出了什么前置等待条件？请给出 Issue 编号和原话出处。",
+      "rubric": [
+        {"points": 1, "fact": "定位 Issue#193 及官方状态，附出处。"},
+        {"points": 1, "fact": "引用维护者 davidism 原话说明需等 actions/virtual-environments#1740 关闭后再添加。"}
+      ]
+    }
+  ]
+}
