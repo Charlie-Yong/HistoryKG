@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import sqlite3
+from contextlib import closing, contextmanager
 from decimal import Decimal
 from pathlib import Path
 
@@ -52,8 +53,10 @@ class BudgetLedger:
                 raise ValueError("共享账本预算已固定，禁止通过新配置重置或增加额度。")
             db.execute("INSERT OR IGNORE INTO budget VALUES (1, ?, ?)", (cap, cap))
 
+    @contextmanager
     def _connect(self):
-        return sqlite3.connect(self.path, timeout=30)
+        with closing(sqlite3.connect(self.path, timeout=30)) as db, db:
+            yield db
 
     def reserve(self, attempt_id: str, task: str, dataset_id: str, upper_micro: int) -> None:
         if upper_micro <= 0:
@@ -199,7 +202,7 @@ class BudgetLedger:
             # back up the committed, pre-correction state without backing up an
             # active transaction on this connection (which would wait on itself).
             backup.parent.mkdir(parents=True, exist_ok=True)
-            with self._connect() as source, sqlite3.connect(backup) as target:
+            with self._connect() as source, closing(sqlite3.connect(backup)) as target, target:
                 source.backup(target)
             before = sum(row[2] for row in changes)
             after = sum(row[3] for row in changes)

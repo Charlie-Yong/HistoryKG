@@ -156,47 +156,61 @@ def _model_config(config):
     }
 
 
-def _add_usage(usage, result):
+def _add_usage(usage, result, previous):
     numbers = result.get("usage") or {}
+    earlier = previous.get("usage") or {}
     for key in ("prompt_tokens", "completion_tokens", "known_usage_attempts", "actual_requests",
-                "charged_upper_cny", "new_charge_upper_cny"):
+                "charged_upper_cny"):
         if key in numbers:
-            usage[key] = usage.get(key, 0) + numbers[key]
+            usage[key] = usage.get(key, 0) + numbers[key] - earlier.get(key, 0)
+    if "new_charge_upper_cny" in numbers:
+        usage["new_charge_upper_cny"] = (
+            usage.get("new_charge_upper_cny", 0) + numbers["new_charge_upper_cny"]
+        )
     if "new_requests" in result:
         usage["new_requests"] = usage.get("new_requests", 0) + result["new_requests"]
-    reasoning_tokens = [a["reasoning_tokens"] for a in result.get("attempts", [])
+    new_attempts = result.get("attempts", [])[len(previous.get("attempts", [])):]
+    reasoning_tokens = [a["reasoning_tokens"] for a in new_attempts
                         if isinstance(a.get("reasoning_tokens"), int)]
     if reasoning_tokens:
         usage["reasoning_tokens"] = usage.get("reasoning_tokens", 0) + sum(reasoning_tokens)
 
 
-def _page(result, offset, quota, continuation):
+def _page(result, offset, quota, single_row_quota, continuation):
     items = result["items"]
     page = {key: value for key, value in result.items() if key != "items"}
     page["items"] = []
     # Reserve space for the continuation and envelope before counting exact JSON rows.
-    remaining = quota - len(gateway.canonical(page)) - 160
+    overhead = len(gateway.canonical(page)) + 160
+    remaining = quota - overhead
     for row in items[offset:]:
         size = len(gateway.canonical(row)) + 1
         if size > remaining:
+            if not page["items"] and size <= single_row_quota - overhead:
+                page["items"].append(row)
             break
         page["items"].append(row)
         remaining -= size
     end = offset + len(page["items"])
+    omitted = end == offset and end < len(items)
+    if omitted:
+        page["output_status"] = "row_too_large_for_batch"
+        end += 1
     if end < len(items):
-        if end == offset:
-            page["output_status"] = "row_too_large_for_batch"
         page["continuation"] = continuation(end)
-        for field in ("next_offsets", "next_patch_offsets", "next_path_offsets", "next_offset"):
-            page.pop(field, None)
+        if not omitted:
+            for field in ("next_offsets", "next_patch_offsets", "next_path_offsets", "next_offset"):
+                page.pop(field, None)
     return page
 
 
 def _execute_batch(action, toolbox, step, continuations):
     output, trace_calls = [], []
     # Include call identity and JSON separators in the round budget.
-    quota = (MAX_TOOL_CHARACTERS - 128) // len(action.calls)
+    remaining = MAX_TOOL_CHARACTERS - 128
     for index, call in enumerate(action.calls):
+        pending = len(action.calls) - index - 1
+        overhead = len(call.tool) + 32
         started = time.perf_counter()
         args = dict(call.args)
         token = args.pop("continuation", None)
@@ -214,12 +228,16 @@ def _execute_batch(action, toolbox, step, continuations):
                 continuations[value] = (call.tool, result, next_offset)
                 return value
 
-            page = _page(result, offset, quota - len(call.tool) - 32, continuation)
+            page = _page(
+                result, offset, remaining // (pending + 1) - overhead,
+                remaining - pending * 1000 - overhead, continuation,
+            )
         except (ValueError, TypeError, KeyError, OverflowError) as exc:
             page = {"items": [], "error": f"工具参数或冻结记录无效 ({type(exc).__name__})"}
             if isinstance(exc, ValueError):
                 page["error"] += f"。{str(exc)[:250]}"
         output.append({"tool": call.tool, **page})
+        remaining -= len(gateway.canonical(output[-1])) + 1
         trace_calls.append({
             "tool": call.tool, "args": call.args, "entities": page.get("entity_count", 0),
             "paths": sum("path_key" in row for row in page["items"]),
@@ -241,6 +259,7 @@ def investigate(request, toolbox, *, config, output_root, max_steps=6, runner=No
     history, trace, usage = [], [], {}
     visible_ever, path_keys, continuations = set(), set(), {}
     final, last_run, error = None, None, None
+    transient_retries = 1
     inventory_scopes = ["files", "releases"]
     if toolbox.ablation_mode == "kg_agent":
         inventory_scopes.append("decisions")
@@ -252,7 +271,8 @@ def investigate(request, toolbox, *, config, output_root, max_steps=6, runner=No
         schema = FinalAnswer.model_json_schema() if forced else ACTION_SCHEMA
         feedback, step_usage, attempts = None, {}, []
         accepted = None
-        for _attempt in range(2):
+        prior_runs = {}
+        while True:
             payload = {
                 "repo": toolbox.repo, "question": request.question, "query_kind": request.kind,
                 "seed_ids": request.seed_ids, "step": step, "max_tool_steps": max_steps,
@@ -291,8 +311,10 @@ def investigate(request, toolbox, *, config, output_root, max_steps=6, runner=No
 
             result = runner(prepared, budget=budget, validator=validate)
             last_run = result.get("run_id", prepared["run_id"])
-            _add_usage(step_usage, result)
-            _add_usage(usage, result)
+            previous = prior_runs.get(last_run, {})
+            _add_usage(step_usage, result, previous)
+            _add_usage(usage, result, previous)
+            prior_runs[last_run] = result
             attempts.append({"run_id": last_run, "cache_hit": bool(result.get("cache_hit")),
                              "status": result["status"]})
             if result["status"] == "ok":
@@ -301,14 +323,27 @@ def investigate(request, toolbox, *, config, output_root, max_steps=6, runner=No
                     accepted = validate(result.get("parsed"))
                     break
                 except ValueError as exc:
-                    feedback = str(exc)[:800]
+                    validation_error = str(exc)[:800]
             else:
                 recent = (result.get("attempts") or [{}])[-1]
-                if recent.get("http_status") != 200:
+                transient = gateway.transient_error(recent)
+                if transient and result["status"] == "failed":
+                    code = ("agent_gateway_timeout" if transient == "timeout"
+                            else "agent_gateway_transient")
+                    attempts[-1]["error"] = code
+                    if transient_retries:
+                        transient_retries -= 1
+                        continue
+                    error = code
+                    break
+                if result["status"] != "failed" or not 200 <= recent.get("http_status", 0) < 300:
                     error = result.get("error") or "agent_gateway_failed"
                     break
-                feedback = str(recent.get("error") or "输出格式校验失败")[:800]
-            attempts[-1]["validation_error"] = feedback
+                validation_error = str(recent.get("error") or "输出格式校验失败")[:800]
+            attempts[-1]["validation_error"] = validation_error
+            if feedback is not None:
+                break
+            feedback = validation_error
 
         row = {"step": step, "thought_summary": "", "tool_calls": [], "entities": 0,
                "paths": 0, "new_evidence": 0, "forced_final": forced,

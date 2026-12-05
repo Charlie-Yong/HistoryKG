@@ -1,13 +1,76 @@
 """Synthetic stage doubles verify job semantics without claiming real integration."""
 
+import json
+import re
 import subprocess
 import sys
 
+import httpx
+
 from historykg import pipeline
+from historykg.ingest.discovery import FULL_PROFILE, SnapshotClient
+from historykg.ingest.github import GRAPHQL_URL
+from historykg.io import read_json, read_jsonl, write_json
 
 
 def config(tmp_path):
     return {"jobs_root": str(tmp_path / "jobs"), "data_root": str(tmp_path / "data")}
+
+
+def test_closing_prs_resume_exact_batches_and_record_graphql_errors(tmp_path, monkeypatch):
+    snapshot_dir = tmp_path / "snapshot"
+    capture_path = tmp_path / "collection/capture.json"
+    write_json(snapshot_dir / "snapshot.json", {"profile": FULL_PROFILE})
+    write_json(snapshot_dir / "discovery_http.json", {"github_requests": 0, "http_responses": []})
+    repo = "example/toy"
+    write_json(capture_path, {
+        "repo": repo, "retrieved_at": "2026-01-01T00:00:00Z", "result": {"status": "ok"},
+        "payloads": [
+            {"repo": repo, "number": n, "thread_type": "issue",
+             "thread": {"body": f"Issue {n}", "state": "closed", "id": n}}
+            for n in range(1, 52)
+        ],
+    })
+    starts = []
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(200, json=[])
+        assert str(request.url) == GRAPHQL_URL
+        query = json.loads(request.content)["query"]
+        numbers = [int(n) for n in re.findall(r"issue\(number: (\d+)\)", query)]
+        starts.append(numbers[0])
+        body = {"data": {"repository": {
+            f"i{i}": {"number": n, "closed": True} for i, n in enumerate(numbers)
+        }}}
+        if starts == [1, 26]:
+            body["errors"] = [{"message": "GraphQL field unavailable"}]
+        return httpx.Response(200, json=body)
+
+    monkeypatch.setattr(pipeline, "SnapshotClient", lambda *args, **kwargs: SnapshotClient(
+        *args, **kwargs, token="test", transport=httpx.MockTransport(handler),
+    ))
+    root = tmp_path / "dataset"
+    job = {"stage": "collect", "repo": repo, "dataset_id": "graphql-test", "usage": {},
+           "artifacts": {"dataset_dir": str(root)}}
+
+    def frozen_numbers():
+        return sorted(row["number"] for source in read_jsonl(root / "sources.jsonl")
+                      if source["url"] == GRAPHQL_URL for row in json.loads(source["text"]))
+
+    first = pipeline._stage(job, tmp_path, {"profile": FULL_PROFILE})
+    assert first["status"] == "partial" and first["gaps"] == [
+        {"reason": "closing_prs_graphql_unread", "batch": 1, "type": "GitHubError"}
+    ]
+    assert starts == [1, 26, 51]
+    assert frozen_numbers() == [*range(1, 26), 51]
+    responses = read_json(snapshot_dir / "metadata_http.json")["http_responses"]
+    assert len({r["query"] for r in responses if r["url"] == GRAPHQL_URL}) == 3
+    second = pipeline._stage(job, tmp_path, {"profile": FULL_PROFILE})
+    assert second["status"] == "ok" and second["gaps"] == []
+    assert starts == [1, 26, 51, 26]
+    assert frozen_numbers() == list(range(1, 52))
+    assert second["usage"]["github_requests_total"] == first["usage"]["github_requests_total"] + 1
 
 
 def test_job_refresh_resume_and_final_readiness(tmp_path, monkeypatch):

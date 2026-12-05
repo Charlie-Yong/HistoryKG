@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 import httpx
 
 API = "https://api.github.com/"
+GRAPHQL_URL = API + "graphql"
 FULL_HISTORY = "full_history_v1"
 FULL_MAX_REQUESTS = 5000
 
@@ -189,6 +190,16 @@ def fetch_thread(client: GitHubClient, repo: str, number: int) -> ThreadPayload:
     )
 
 
+def graphql_repository(body) -> dict:
+    if not isinstance(body, dict) or body.get("errors"):
+        raise GitHubError("GitHub GraphQL 响应包含错误或不是对象。", status=200)
+    data = body.get("data")
+    repo_node = data.get("repository") if isinstance(data, dict) else None
+    if not isinstance(repo_node, dict):
+        raise GitHubError("GitHub GraphQL 缺少 repository 数据。", status=200)
+    return repo_node
+
+
 def fetch_closing_prs(
     client: GitHubClient, repo: str, issue_numbers: list[int], *, batch_size: int = 25
 ) -> list[dict]:
@@ -210,14 +221,21 @@ def fetch_closing_prs(
         query = (
             f'query {{ repository(owner: "{owner}", name: "{name}") {{ {aliases} }} }}'
         )
-        response = client.http.post(API + "graphql", json={"query": query})
-        if response.status_code != 200:
-            raise GitHubError(
-                f"GitHub GraphQL 返回 HTTP {response.status_code}。",
-                status=response.status_code,
-            )
-        body = response.json()
-        repo_node = ((body.get("data") or {}).get("repository")) or {}
-        nodes = [v for v in repo_node.values() if isinstance(v, dict)]
-        rows.append({"query": query, "batch": idx // batch_size, "nodes": nodes})
+        batch = {"query": query, "batch": idx // batch_size}
+        try:
+            response = client.http.post(GRAPHQL_URL, json={"query": query})
+            if response.status_code != 200:
+                raise GitHubError(
+                    f"GitHub GraphQL 返回 HTTP {response.status_code}。",
+                    status=response.status_code,
+                )
+            repo_node = graphql_repository(response.json())
+        except CollectionBlocked as exc:
+            rows.append({**batch, "error": type(exc).__name__})
+            break
+        except (GitHubError, ValueError, httpx.TransportError) as exc:
+            rows.append({**batch, "error": type(exc).__name__})
+        else:
+            nodes = [v for v in repo_node.values() if isinstance(v, dict)]
+            rows.append({**batch, "nodes": nodes})
     return rows

@@ -3,19 +3,23 @@
 import json
 import os
 import shutil
+import sqlite3
 import uuid
+from contextlib import closing, nullcontext
 from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from historykg import collector
 from historykg.contracts import CONTRACT_VERSION
 from historykg.graph import GraphStore, load_dataset, validate_extended_dataset
-from historykg.ids import entity_id, relation_id
+from historykg.graph.store import read_package
+from historykg.ids import canonical_json, entity_id, relation_id
 from historykg.io import make_evidence, read_jsonl, write_jsonl, write_manifest
 from historykg.query import prepare_query, query
-from historykg.query.frozen_index import drop_index
+from historykg.query.frozen_index import drop_index, freeze_index, frozen_source_ids, verify_index
 from historykg.query.retrieval import context_candidates, resolve_seeds, subject_records
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/toy_v1"
@@ -266,6 +270,73 @@ def test_idempotent_load_and_isolated_dataset(sample, graph_config):
         after = store.snapshot(dataset)
         assert before == after
         assert all(r["dataset_id"] == dataset for r in after["relations"])
+
+
+def test_transplanted_sqlite_index_uses_current_directory_and_validates_content(tmp_path):
+    old = tmp_path / "original"
+    moved = tmp_path / ("moved?index" if os.name != "nt" else "moved index")
+    shutil.copytree(FIXTURE, old)
+    package = read_package(old)
+    dataset = package["manifest"]["dataset_id"]
+    legacy = freeze_index(package, None)
+    source_ids = frozen_source_ids(verify_index(None, legacy, dataset, old))
+    assert source_ids
+
+    shutil.copytree(old, moved)
+    Path(legacy["path"]).write_bytes(b"wrong old path")
+    copied = read_package(moved)
+    rebound = freeze_index(copied, None)
+    assert legacy["dataset_fingerprint"] == rebound["dataset_fingerprint"]
+    assert legacy["path"] != rebound["path"]
+    scoped = verify_index(None, legacy, dataset, moved)
+    assert Path(scoped.database).is_relative_to(moved)
+    assert frozen_source_ids(scoped) == source_ids
+    assert Path(legacy["path"]).read_bytes() == b"wrong old path"
+
+    with closing(sqlite3.connect(scoped.database)) as db, db:
+        db.execute("UPDATE hg_frozen_index SET record=?", (canonical_json({
+            **legacy, "input_hash": "different",
+        }),))
+    with pytest.raises(ValueError, match="索引输入已改变"):
+        freeze_index(copied, None)
+    with pytest.raises(ValueError, match="版本不一致"):
+        verify_index(None, legacy, dataset, moved)
+    with pytest.raises(ValueError, match="当前数据目录缺少"):
+        verify_index(None, legacy, dataset, tmp_path / "absent")
+
+
+def test_reimport_ready_same_fingerprint_only_rebinds_graph_metadata(monkeypatch):
+    store = object.__new__(GraphStore)
+    store.database = "neo4j"
+    events = []
+    old = {"fingerprint": "same", "ready": True, "dataset_dir": "original",
+           "retrieval_index": canonical_json({"path": "original/index.sqlite3"})}
+
+    def run(cypher, **params):
+        events.append(cypher)
+        if "RETURN d.fingerprint" in cypher:
+            return SimpleNamespace(single=lambda: old)
+        if "SET d.dataset_dir" in cypher and "d.ready" not in cypher:
+            old.update(dataset_dir=params["dataset_dir"], retrieval_index=params["retrieval_index"])
+        return SimpleNamespace(consume=lambda: None)
+
+    tx = SimpleNamespace(run=run)
+    session = SimpleNamespace(execute_write=lambda action: action(tx))
+    store.driver = SimpleNamespace(session=lambda **_: nullcontext(session))
+    monkeypatch.setattr(store, "ensure_schema", lambda: None)
+    package = {"fingerprint": "same", "manifest": {"dataset_id": "test"}, "dataset_dir": "moved",
+               "retrieval_index": {"path": "moved/index.sqlite3"}}
+    store.write(package)
+    assert old["ready"] and old["dataset_dir"] == "moved"
+    assert old["retrieval_index"] == canonical_json(package["retrieval_index"])
+    assert len(events) == 2 and all("ready=false" not in stmt for stmt in events)
+    events.clear()
+    store.write(package)
+    assert len(events) == 1
+    store.write({**package, "sources": [], "evidence": [], "entities": [], "relations": [],
+                 "subjects": []}, force=True)
+    assert any("ready=false" in stmt for stmt in events)
+    assert "ready=true" in events[-1]
 
 
 def test_extended_entities_import_and_developer_to_function_path(sample, graph_config):

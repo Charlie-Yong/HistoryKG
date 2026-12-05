@@ -1,7 +1,11 @@
+import hashlib
 from pathlib import Path
 
 import pytest
 
+from historykg.io import make_source, write_jsonl
+from historykg.query.frozen_git import FILENAME, git_receipts
+from tools.package_itsdangerous_course import _license_text
 from tools.package_submission import (
     DEFAULT_FINAL_PPT,
     DEFAULT_REPORT_PDF,
@@ -11,6 +15,30 @@ from tools.package_submission import (
     presentation_for_status,
     report_for_status,
 )
+
+
+@pytest.mark.parametrize("valid_blob", [True, False])
+def test_course_license_uses_verified_default_branch_snapshot_without_bare_git(
+    tmp_path, valid_blob,
+):
+    manifest = {"dataset_id": "course-test", "repo": "pallets/itsdangerous"}
+    head = "a" * 40
+    text = "Frozen license text.\n"
+    blob = hashlib.sha1(f"blob {len(text)}\0{text}".encode()).hexdigest()
+    source = make_source(
+        **manifest, kind="code", url=f"https://github.com/pallets/itsdangerous/blob/{head}/LICENSE",
+        text=text, origin_key=f"portable:{head}:LICENSE", retrieved_at="2026-01-01T00:00:00Z",
+        git_metadata={"commit_sha": head, "check": "file_snapshot", "path": "LICENSE",
+                      "blob_sha": blob if valid_blob else "b" * 40},
+    )
+    write_jsonl(tmp_path / FILENAME, [source])
+    receipts = git_receipts(tmp_path, **manifest)
+    assert not (tmp_path / "p3/history.git").exists()
+    if valid_blob:
+        assert _license_text(tmp_path, manifest, head, receipts) == text.encode()
+    else:
+        with pytest.raises(ValueError, match="recorded Git blob"):
+            _license_text(tmp_path, manifest, head, receipts)
 
 
 def test_private_and_credential_members_are_rejected():

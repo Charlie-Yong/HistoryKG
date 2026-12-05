@@ -7,10 +7,12 @@ import re
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
+import httpx
+
 from historykg.contracts import CONTRACT_VERSION
 from historykg.ids import entity_id, relation_id, stable_id
 from historykg.ingest.discovery import parse_references
-from historykg.ingest.github import ThreadPayload
+from historykg.ingest.github import GRAPHQL_URL, GitHubError, ThreadPayload, graphql_repository
 from historykg.io import (
     api_closer_matches,
     build_subjects,
@@ -26,6 +28,30 @@ from historykg.io import (
 )
 
 
+def _complete_release_pages(endpoint, pages):
+    """Require a captured chain from page one through a recorded tail response."""
+    for first in pages:
+        if dict(first).get("page", "1") != "1":
+            continue
+        key, seen = first, set()
+        while key in pages and key not in seen:
+            seen.add(key)
+            headers = pages[key]
+            if not isinstance(headers, dict):
+                break
+            response = httpx.Response(200, headers=headers)
+            if response.headers.get("link") and not response.links:
+                break
+            next_url = response.links.get("next", {}).get("url")
+            if not next_url:
+                return True
+            parts = urlsplit(next_url)
+            if parts._replace(query="", fragment="").geturl() != endpoint:
+                break
+            key = tuple(sorted(parse_qsl(parts.query)))
+    return None
+
+
 def map_capture(
     capture_path: str | Path,
     *,
@@ -39,6 +65,8 @@ def map_capture(
     snapshot = read_json(Path(snapshot_dir) / "snapshot.json") if snapshot_dir else {}
     sources, evidence, entities, units, references = [], [], [], [], []
     api_sources, pr_details = {}, {}
+    release_endpoint = f"https://api.github.com/repos/{repo}/releases"
+    release_pages = {}
     http_responses = list(capture.get("http_responses", []))
     if snapshot_dir:
         for name in ("discovery_http.json", "metadata_http.json"):
@@ -54,30 +82,38 @@ def map_capture(
             continue
         parts = urlsplit(response["url"])
         endpoint = parts.scheme + "://" + parts.netloc + parts.path
-        if endpoint == "https://api.github.com/graphql" and isinstance(payload, dict):
-            repo_node = ((payload.get("data") or {}).get("repository")) or {}
+        if endpoint == GRAPHQL_URL:
+            try:
+                repo_node = graphql_repository(payload)
+            except GitHubError:
+                continue
             nodes = sorted(
                 (v for v in repo_node.values() if isinstance(v, dict)),
                 key=lambda item: item.get("number", 0),
             )
             if not nodes:
                 continue
+            params = {
+                "repo": repo, "query": response.get("query", "closedByPullRequestsReferences"),
+            }
+            if "batch" in response or "query" not in response:
+                params["batch"] = response.get("batch", len(sources))
             item = freeze_api_source(
                 dataset_id=dataset_id,
                 repo=repo,
                 endpoint=endpoint,
                 payload=nodes,
-                params={
-                    "repo": repo,
-                    "batch": response.get("batch", len(sources)),
-                    "query": response.get("query", "closedByPullRequestsReferences"),
-                },
+                params=params,
                 response_status=response["status"],
                 retrieved_at=response.get("retrieved_at", now),
                 method="POST",
             )
             sources.append(item)
             continue
+        if endpoint == release_endpoint and isinstance(payload, list) and all(
+            isinstance(row, dict) and isinstance(row.get("tag_name"), str) for row in payload
+        ):
+            release_pages[tuple(sorted(parse_qsl(parts.query)))] = response.get("headers")
         item = freeze_api_source(
             dataset_id=dataset_id,
             repo=repo,
@@ -283,6 +319,7 @@ def map_capture(
         collection={
             "capture_path": str(capture_path),
             "github_requests": capture.get("result", {}).get("github_requests"),
+            "releases_complete": _complete_release_pages(release_endpoint, release_pages),
         },
         **provenance,
     )

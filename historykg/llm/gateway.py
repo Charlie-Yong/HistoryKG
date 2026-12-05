@@ -8,10 +8,12 @@ import datetime as dt
 import hashlib
 import itertools
 import json
+import math
 import os
 import tempfile
 import time
 import tomllib
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -26,6 +28,34 @@ RATES = {"deepseek-flash": (2, 8), "deepseek-v4-pro": (9, 27)}
 
 
 BAILIAN_FLASH = "bailian/deepseek-v4.1-flash-1017"
+
+
+def transient_error(attempt: dict) -> str | None:
+    """Classify new and legacy attempt records without inspecting provider text."""
+    status, error = attempt.get("http_status"), attempt.get("error", "")
+    if status == 408 or (status is None and error in {
+        "TimeoutException", "ConnectTimeout", "ReadTimeout", "WriteTimeout", "PoolTimeout",
+    }):
+        return "timeout"
+    if status == 429 or (isinstance(status, int) and 500 <= status < 600):
+        return "http"
+    if attempt.get("transient") or (status is None and error in {
+        "ConnectError", "ReadError", "WriteError", "CloseError", "NetworkError",
+        "RemoteProtocolError", "ProxyError", "TransportError",
+    }):
+        return "network"
+    return None
+
+
+def _retry_deadline(value: str) -> float:
+    try:
+        seconds = float(value)
+        return time.time() + max(0, seconds) if math.isfinite(seconds) else 0
+    except ValueError:
+        try:
+            return parsedate_to_datetime(value).timestamp()
+        except (ValueError, TypeError, OverflowError):
+            return 0
 
 
 def bailian_connection():
@@ -282,14 +312,21 @@ def _run_locked(
 ) -> dict:
     directory = Path(request["output_directory"])
     result_path = directory / "result.json"
+    retry_from = 0
     if result_path.exists():
         cached = json.loads(result_path.read_text(encoding="utf-8"))
-        return {
-            **cached,
-            "cache_hit": True,
-            "new_requests": 0,
-            "usage": {**cached.get("usage", {}), "new_charge_upper_cny": 0},
-        }
+        previous_attempts = cached["attempts"]
+        if cached["status"] == "failed" and previous_attempts and transient_error(
+            previous_attempts[-1]
+        ):
+            retry_from = len(previous_attempts)
+        else:
+            return {
+                **cached,
+                "cache_hit": True,
+                "new_requests": 0,
+                "usage": {**cached.get("usage", {}), "new_charge_upper_cny": 0},
+            }
     local_bailian = request["config"].get("route") == BAILIAN_FLASH
     if local_bailian:
         endpoint, headers = bailian_connection()
@@ -351,7 +388,7 @@ def _run_locked(
             attempts.append(record)
             if record.get("http_status") == 402 or previous["state"] == "rejected":
                 continue  # A provider refusal is not a completed model attempt.
-            consumed += 1
+            consumed += index >= retry_from
             usage = record.get("usage") or {}
             if all(isinstance(usage.get(k), int) for k in ("prompt_tokens", "completion_tokens")):
                 result["usage"]["known_usage_attempts"] += 1
@@ -364,16 +401,24 @@ def _run_locked(
                 )
                 break
             continue
+        if attempts and (deadline := attempts[-1].get("retry_not_before")):
+            wait = deadline - time.time()
+            if wait > 10:
+                result.update(status="blocked", error="retry_after_pending")
+                break
+            if wait > 0:
+                time.sleep(wait)
         attempt_body = copy.deepcopy(request["body"])
         if local_bailian:
             attempt_body.update(model=BAILIAN_FLASH,
                                 enable_thinking=attempt_body["thinking"]["type"] == "enabled")
-        if attempts and attempts[-1].get("error") and attempts[-1].get("http_status") == 200:
+        prior = attempts[-1] if attempts else {}
+        if prior.get("error") and 200 <= prior.get("http_status", 0) < 300:
             attempt_body["messages"].append(
                 {
                     "role": "user",
                     "content": "The previous full JSON response failed validation: "
-                    + attempts[-1]["error"]
+                    + prior["error"]
                     + ". Return corrected full JSON. Use exact visible quotes; "
                     "disambiguate duplicate quotes using start or neighboring context. "
                     "Do not omit any candidate or reason.",
@@ -434,23 +479,22 @@ def _run_locked(
                 record["error"] = code
                 result.update(status="blocked", error=code)
             elif not response.is_success:
-                retryable = response.status_code in {408, 429, 500, 502, 503, 504}
+                retryable = transient_error(record) is not None
                 record["error"] = f"http_{response.status_code}"
-                retry_after = response.headers.get("retry-after", "0")
-                wait = float(retry_after) if retry_after.replace(".", "", 1).isdigit() else 0
-                if wait > 10:
-                    retryable = False
-                    result["status"] = "blocked"
-                elif retryable and wait:
-                    time.sleep(wait)
+                if retryable and (retry_after := response.headers.get("retry-after")):
+                    record["retry_not_before"] = _retry_deadline(retry_after)
             else:
                 raw = response.json()
-                usage = raw.get("usage") or {}
+                if not isinstance(raw, dict):
+                    raise ValueError("invalid_response_object")
+                usage = raw.get("usage", {})
+                if not isinstance(usage, dict):
+                    raise ValueError("invalid_response_usage")
                 record["usage"] = usage
                 record["actual_model_id"] = raw.get("model", "unknown")
-                record["reasoning_tokens"] = (usage.get("completion_tokens_details") or {}).get(
-                    "reasoning_tokens"
-                )
+                details = usage.get("completion_tokens_details")
+                if isinstance(details, dict):
+                    record["reasoning_tokens"] = details.get("reasoning_tokens")
                 if all(
                     isinstance(usage.get(k), int) and usage[k] >= 0
                     for k in ("prompt_tokens", "completion_tokens")
@@ -458,11 +502,17 @@ def _run_locked(
                     result["usage"]["known_usage_attempts"] += 1
                     for key in ("prompt_tokens", "completion_tokens"):
                         result["usage"][key] += usage[key]
-                choice = raw["choices"][0]
+                choices = raw.get("choices")
+                if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                    raise ValueError("invalid_response_choices")
+                choice = choices[0]
+                message = choice.get("message")
+                if not isinstance(message, dict):
+                    raise ValueError("invalid_response_message")
                 record["finish_reason"] = choice.get("finish_reason")
                 if choice.get("finish_reason") != "stop":
                     raise ValueError("incomplete_finish_reason_" + str(choice.get("finish_reason")))
-                content = choice["message"].get("content")
+                content = message.get("content")
                 if not isinstance(content, str) or not content.strip():
                     raise ValueError("empty_output")
                 parsed = json.loads(content)
@@ -472,7 +522,9 @@ def _run_locked(
                 save_json(attempt_dir / "parsed.json", parsed)
                 record["status"] = "ok"
                 result.update(status="ok", parsed=parsed)
-        except (httpx.TransportError, ValueError, KeyError, IndexError, TypeError) as exc:
+        except httpx.TransportError as exc:
+            record.update(error=type(exc).__name__, transient=True)
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
             record["error"] = str(exc)[:500] if isinstance(exc, ValueError) else type(exc).__name__
         finally:
             record["finished_at"] = now()
@@ -500,8 +552,8 @@ def _run_locked(
     result["usage"]["charged_upper_cny"] = sum(a["charged_micro_cny"] for a in attempts) / 1_000_000
     result["usage"]["actual_requests"] = len(attempts)
     result["usage"]["new_charge_upper_cny"] = current_charge / 1_000_000
-    # A budget block can clear when another in-flight request settles. Keep it
-    # resumable, while successful/fully exhausted runs remain immutable caches.
+    # A block can clear after another reservation settles or Retry-After elapses.
+    # Transient failure records reopen a retry window on the next invocation.
     save_json(
         directory / ("blocked.json" if result["status"] == "blocked" else "result.json"), result
     )

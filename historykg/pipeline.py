@@ -335,29 +335,12 @@ def _stage(job, directory, config):
                         if not full:
                             break
             if closed_issues and metadata.token:
-                existing_graphql = any(
-                    r.get("url") == "https://api.github.com/graphql" and r.get("status") == 200
-                    for r in metadata.state.get("http_responses", [])
+                batches = fetch_closing_prs(metadata.client, job["repo"], closed_issues)
+                metadata_gaps.extend(
+                    {"reason": "closing_prs_graphql_unread", "batch": batch["batch"],
+                     "type": batch["error"]}
+                    for batch in batches if "error" in batch
                 )
-                if not existing_graphql:
-                    try:
-                        batches = fetch_closing_prs(metadata.client, job["repo"], closed_issues)
-                        gql_rows = [
-                            r for r in metadata.state["http_responses"]
-                            if r.get("url") == "https://api.github.com/graphql"
-                        ]
-                        for row, batch in zip(gql_rows, batches, strict=False):
-                            row["query"] = batch["query"]
-                            row["batch"] = batch["batch"]
-                        write_json(metadata.path, metadata.state)
-                    except (collector.CollectionBlocked, collector.GitHubError, ValueError) as exc:
-                        metadata_gaps.append(
-                            {
-                                "reason": "closing_prs_graphql_unread",
-                                "severity": "coverage",
-                                "type": type(exc).__name__,
-                            }
-                        )
         finally:
             job["usage"]["github_requests"] = metadata.state["github_requests"]
             metadata.close()

@@ -12,7 +12,7 @@ from contextlib import closing
 from pathlib import Path
 
 from sqlalchemy import Column, MetaData, String, Table, Text, select, text
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import URL, make_url
 
 from historykg import collector
 from historykg.ids import canonical_json, text_hash
@@ -21,17 +21,18 @@ from historykg.ingest.index import make_engine
 from historykg.io import read_json, write_json
 
 VERSION = "dataset_discussion_index_v1"
+SQLITE_INDEX = "exports/discussion_index.sqlite3"
 
 
 def _namespace(dataset: str) -> str:
     return "hgd_" + text_hash(dataset)[:32]
 
 
-def index_url(base_url: str | None, descriptor: dict) -> str:
+def index_url(base_url: str | None, descriptor: dict) -> str | URL:
     if descriptor["version"] != VERSION:
         raise ValueError("冻结讨论索引版本已更新，请从原冻结包重新导入（load）。")
     if descriptor["backend"] == "sqlite":
-        return "sqlite:///" + descriptor["path"]
+        return URL.create("sqlite", database=descriptor["path"])
     if not base_url:
         raise ValueError("冻结Postgres索引需要原配置database_url")
     parsed = make_url(base_url)
@@ -72,7 +73,7 @@ def _sources_table(metadata=None):
     )
 
 
-def _populate_source_index(scoped_url: str, sources: list[dict]) -> None:
+def _populate_source_index(scoped_url: str | URL, sources: list[dict]) -> None:
     engine = make_engine(scoped_url)
     try:
         table = _sources_table()
@@ -102,7 +103,7 @@ def _populate_source_index(scoped_url: str, sources: list[dict]) -> None:
         engine.dispose()
     parsed = make_url(scoped_url)
     if parsed.get_backend_name() == "sqlite" and parsed.database:
-        with sqlite3.connect(parsed.database) as raw_conn:
+        with closing(sqlite3.connect(parsed.database)) as raw_conn, raw_conn:
             raw_conn.execute(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS hg_frozen_sources_fts "
                 "USING fts5(source_id UNINDEXED, origin_key, title, text, tokenize='trigram')"
@@ -151,13 +152,12 @@ def _populate_source_index(scoped_url: str, sources: list[dict]) -> None:
             raw_conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_hg_short_tok ON hg_short_tokens(token)"
             )
-            raw_conn.commit()
 
 
-def has_frozen_sources(scoped_url: str) -> bool:
+def has_frozen_sources(scoped_url: str | URL) -> bool:
     parsed = make_url(scoped_url)
     if parsed.get_backend_name() == "sqlite" and parsed.database:
-        with sqlite3.connect(parsed.database) as conn:
+        with closing(sqlite3.connect(parsed.database)) as conn:
             row = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='hg_frozen_sources'"
             ).fetchone()
@@ -170,10 +170,10 @@ def has_frozen_sources(scoped_url: str) -> bool:
         engine.dispose()
 
 
-def frozen_source_ids(scoped_url: str) -> list[str]:
+def frozen_source_ids(scoped_url: str | URL) -> list[str]:
     parsed = make_url(scoped_url)
     if parsed.get_backend_name() == "sqlite" and parsed.database:
-        with sqlite3.connect(parsed.database) as conn:
+        with closing(sqlite3.connect(parsed.database)) as conn:
             return [
                 r[0]
                 for r in conn.execute(
@@ -462,6 +462,12 @@ def _payloads(package: dict) -> list[ThreadPayload]:
     return payloads
 
 
+def _descriptor_content(descriptor: dict) -> dict:
+    if descriptor["backend"] == "sqlite":
+        return {key: value for key, value in descriptor.items() if key != "path"}
+    return descriptor
+
+
 def freeze_index(package: dict, base_url: str | None) -> dict:
     """No network. Index exactly the original threads, not the mutable global repo index."""
     dataset = package["manifest"]["dataset_id"]
@@ -475,7 +481,7 @@ def freeze_index(package: dict, base_url: str | None) -> dict:
                   "input_hash": input_hash, "dataset_fingerprint": package["fingerprint"],
                   "backend": "postgresql" if backend in {"postgresql", "postgres"} else "sqlite"}
     if descriptor["backend"] == "sqlite":
-        descriptor["path"] = str(root / "exports" / "discussion_index.sqlite3")
+        descriptor["path"] = str(root / SQLITE_INDEX)
     else:
         engine = make_engine(base_url)
         try:
@@ -491,7 +497,7 @@ def freeze_index(package: dict, base_url: str | None) -> dict:
         with engine.connect() as conn:
             old = conn.execute(select(metadata.c.record).where(metadata.c.id == dataset)).scalar()
         if old:
-            if json.loads(old) != descriptor:
+            if _descriptor_content(json.loads(old)) != _descriptor_content(descriptor):
                 raise ValueError("冻结讨论索引输入已改变，不能覆盖同dataset")
             if not has_frozen_sources(scoped):
                 _populate_source_index(scoped, package["sources"])
@@ -507,14 +513,20 @@ def freeze_index(package: dict, base_url: str | None) -> dict:
     return descriptor
 
 
-def verify_index(base_url: str | None, descriptor: dict, dataset: str) -> str:
+def verify_index(
+    base_url: str | None, descriptor: dict, dataset: str, dataset_dir: str | Path | None = None,
+) -> str | URL:
+    if descriptor["backend"] == "sqlite" and dataset_dir is not None:
+        descriptor = {**descriptor, "path": str(Path(dataset_dir) / SQLITE_INDEX)}
+        if not Path(descriptor["path"]).is_file():
+            raise ValueError("当前数据目录缺少冻结讨论索引，请从冻结包重新导入（load）。")
     scoped = index_url(base_url, descriptor)
     engine = make_engine(scoped)
     metadata = _metadata_table()
     try:
         with engine.connect() as conn:
             row = conn.execute(select(metadata.c.record).where(metadata.c.id == dataset)).scalar()
-        if not row or json.loads(row) != descriptor:
+        if not row or _descriptor_content(json.loads(row)) != _descriptor_content(descriptor):
             raise ValueError("冻结讨论索引不存在或版本不一致")
     finally:
         engine.dispose()
