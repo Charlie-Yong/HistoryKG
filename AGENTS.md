@@ -18,6 +18,8 @@
 
 在仓库根目录运行 `git config core.hooksPath .githooks`，启用禁止在本地 `main` 提交的 hook。
 
+遵循最小改动原则，不做过度防御冗余。
+
 ## 公开仓隐私红线
 
 - Git 只跟踪公开、脱敏资料。六人真实姓名、学号、互评、API Key、GitHub Token、本机绝对路径、私有评测与完整上游 clone 严禁入仓。

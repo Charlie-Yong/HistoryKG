@@ -9,7 +9,13 @@ from test_agent_tools import DATASET, make_toolbox
 from historykg.contracts import QueryRequest_v1
 from historykg.llm import BudgetLedger, gateway
 from historykg.query import service
-from historykg.query.agent import MAX_TOOL_CHARACTERS, CallTools, _execute_batch, investigate
+from historykg.query.agent import (
+    MAX_TOOL_CHARACTERS,
+    CallTools,
+    _execute_batch,
+    _fold_repeated_quotes,
+    investigate,
+)
 
 # Register the shared fixtures in this module.
 frozen_agent_data = test_agent_tools.frozen_agent_data
@@ -299,3 +305,36 @@ def test_agent_accepts_cited_answer_without_inspecting_graph_candidate(toolbox, 
     ]))
     assert result["status"] == "ok" and result["claims"]
     assert len(model_inputs) == 2 and result["paths"] == []
+
+
+def test_repeated_long_quote_is_folded_without_changing_evidence_pool(toolbox):
+    first = toolbox.check_git_evidence(["PR#7"], max_patch_chars=10000)
+    passage = next(row["passage"] for row in first["items"]
+                   if row.get("passage", {}).get("quote", "").startswith("diff --git"))
+    original_quote = passage["quote"]
+    long_row = {**first["items"][-2], "passage": {
+        **passage, "quote": "diff --git a/src/clock.py b/src/clock.py\n" + "x" * 200
+    }}
+    second = {"items": [long_row, {"target": "PR#7"}]}
+    folded = _fold_repeated_quotes([second], {passage["passage_id"]})
+    folded_passage = next(row["passage"] for row in folded[0]["items"]
+                          if row.get("passage", {}).get("passage_id")
+                          == passage["passage_id"])
+    assert folded_passage["quote"] == "<已于前序轮次展示，可直接引用该 passage_id>"
+    assert second["items"][0]["passage"]["quote"] != original_quote
+    evidence = next(part for part in toolbox.evidence_pool
+                    if part["passage_id"] == passage["passage_id"])
+    assert evidence["quote"] == original_quote
+
+
+def test_gateway_failure_with_null_http_status_sets_default_error(toolbox, tmp_path):
+    def failed(request, *, budget, validator):
+        return {"status": "failed", "error": None, "run_id": request["run_id"],
+                "attempts": [{"error": "Unexpected", "http_status": None}],
+                "usage": {}}
+
+    result = investigate(
+        QueryRequest_v1(dataset_id=DATASET, question="冻结说明？"),
+        toolbox, config={}, output_root=tmp_path, runner=failed, max_steps=1,
+    )
+    assert result["error"]["code"] == "agent_gateway_failed"

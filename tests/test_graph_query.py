@@ -1093,3 +1093,37 @@ def test_cypher_subgraph_parity_and_apply_delta(sample, graph_config):
         assert snap_after is not None and snap_after["fingerprint"] == next_pkg["fingerprint"]
         fetched = store.fetch_entities(dataset, ids=[new_pr_id])
         assert len(fetched) == 1 and fetched[0]["properties"]["number"] == 888
+
+
+def test_targeted_cypher_paths_preserves_shared_issue_prefixes():
+    class Store(GraphStore):
+        def __init__(self):
+            self.driver = None
+            self.database = "neo4j"
+
+        def run(self, query, **params):
+            if "MATCH (n:HGEntity)" in query:
+                return [
+                    {"record": json.dumps({"id": "issue", "type": "Issue"})},
+                    {"record": json.dumps({"id": "pr1", "type": "PullRequest"})},
+                ]
+            if "Closes|ClaimsToClose" in query and params.get("issues"):
+                return [
+                    {"iid": "issue", "pid": "pr1", "rid": "r1"},
+                    {"iid": "issue", "pid": "pr2", "rid": "r2"},
+                ]
+            if "MergedAs" in query:
+                return [{"pid": "pr1", "cid": "commit", "rid": "m1"},
+                        {"pid": "pr2", "cid": "commit", "rid": "m2"}]
+            if "Touches" in query:
+                return [{"cid": "commit", "tid": "file", "rid": "t1"}]
+            return []
+
+    store = Store()
+    paths = store.targeted_cypher_paths("dataset", ["issue", "pr1"], "change", 3, 50)
+    assert [path["entity_ids"] for path in paths] == [
+        ["issue", "pr1"], ["issue", "pr2"],
+        ["pr1", "commit"], ["issue", "pr1", "commit"], ["issue", "pr2", "commit"],
+        ["pr1", "commit", "file"], ["issue", "pr1", "commit", "file"],
+        ["issue", "pr2", "commit", "file"],
+    ]
