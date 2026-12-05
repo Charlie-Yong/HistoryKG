@@ -42,7 +42,8 @@ def _texts(name, data):
         result = subprocess.run(
             [sys.executable, "-c",
              "import io,sys; from pypdf import PdfReader; "
-             "print('\u000c'.join(p.extract_text() for p in PdfReader(io.BytesIO(sys.stdin.buffer.read())).pages))"],
+             "print('\u000c'.join(p.extract_text() "
+             "for p in PdfReader(io.BytesIO(sys.stdin.buffer.read())).pages))"],
             input=data, capture_output=True, check=True,
         )
         yield "", result.stdout.decode("utf-8")
@@ -99,7 +100,9 @@ def scan(members, *, roster=None, tracked=False, frozen_sources=None):
                             reasons.add("user_path")
                 for reason in sorted(reasons):
                     errors.append({"file": name, "part": inner, "reason": reason})
-        except (OSError, ValueError, TypeError, KeyError, BadZipFile, subprocess.CalledProcessError) as exc:
+        except (
+            OSError, ValueError, TypeError, KeyError, BadZipFile, subprocess.CalledProcessError
+        ) as exc:
             errors.append({"file": name, "reason": f"parse_failed:{type(exc).__name__}"})
     return {"passed": not errors, "member_roster_checked": bool(roster),
             "errors": errors, "review": [{"file": n, "reason": r} for n, r in sorted(review)]}
@@ -167,8 +170,10 @@ def load_roster(path):
 
 
 def git_members(staged):
-    command = ["git", "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"] if staged else [
-        "git", "ls-files", "-z"]
+    command = (
+        ["git", "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"]
+        if staged else ["git", "ls-files", "-z"]
+    )
     for raw in filter(None, subprocess.check_output(command).split(b"\0")):
         name = raw.decode("utf-8")
         revision = ":" if staged else "HEAD:"

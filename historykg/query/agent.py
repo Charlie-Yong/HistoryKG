@@ -84,7 +84,10 @@ ACTION_SCHEMA = {
            for k, v in model.model_json_schema()["properties"].items()
            if k not in {"action", "thought_summary"}},
     },
-    "$defs": {"ToolCall": ToolCall.model_json_schema(), "PassageClaim": PassageClaim.model_json_schema()},
+    "$defs": {
+        "ToolCall": ToolCall.model_json_schema(),
+        "PassageClaim": PassageClaim.model_json_schema(),
+    },
     "required": ["action", "thought_summary"],
     "additionalProperties": False,
 }
@@ -206,7 +209,7 @@ def _execute_batch(action, toolbox, step, continuations):
                 prior_tool, result, offset = continuations[token]
                 if prior_tool != call.tool or args:
                     raise ValueError("续页只接受同一工具及 continuation")
-            def continuation(next_offset):
+            def continuation(next_offset, identity=identity, call=call, result=result):
                 value = f"{identity[0]}:{identity[1]}:{next_offset}"
                 continuations[value] = (call.tool, result, next_offset)
                 return value
@@ -249,7 +252,7 @@ def investigate(request, toolbox, *, config, output_root, max_steps=6, runner=No
         schema = FinalAnswer.model_json_schema() if forced else ACTION_SCHEMA
         feedback, step_usage, attempts = None, {}, []
         accepted = None
-        for attempt in range(2):
+        for _attempt in range(2):
             payload = {
                 "repo": toolbox.repo, "question": request.question, "query_kind": request.kind,
                 "seed_ids": request.seed_ids, "step": step, "max_tool_steps": max_steps,
@@ -276,8 +279,10 @@ def investigate(request, toolbox, *, config, output_root, max_steps=6, runner=No
                     payload["older_history_omitted"] = True
             visible = {pid for turn in history for pid in _visible_rows(turn["results"])}
 
-            def validate(parsed):
-                action = FinalAnswer.model_validate(parsed) if forced else ACTION.validate_python(parsed)
+            def validate(parsed, forced=forced, visible=visible):
+                action = (
+                    FinalAnswer.model_validate(parsed) if forced else ACTION.validate_python(parsed)
+                )
                 if isinstance(action, FinalAnswer):
                     _validate_answer(action, toolbox, visible)
                 elif any(call.tool not in toolbox.tools for call in action.calls):
@@ -321,8 +326,10 @@ def investigate(request, toolbox, *, config, output_root, max_steps=6, runner=No
                        paths=sum(c["paths"] for c in calls),
                        new_evidence=len(now_visible - visible_ever))
             visible_ever.update(now_visible)
-            path_keys.update(tuple(item["path_key"]) for result in results for item in result["items"]
-                             if "path_key" in item)
+            path_keys.update(
+                tuple(item["path_key"]) for result in results for item in result["items"]
+                if "path_key" in item
+            )
             history.append({"action": accepted.model_dump(), "results": results})
         row["duration_ms"] = round((time.perf_counter() - round_start) * 1000, 3)
         trace.append(row)

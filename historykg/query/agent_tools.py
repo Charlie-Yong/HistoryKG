@@ -23,7 +23,9 @@ THREAD_REF = re.compile(r"(PR|Issue)\s*#\s*(\d+)", re.I)
 THREAD_KINDS = {"PR": "PullRequest", "Issue": "Issue"}
 DISCUSSION_KINDS = ["pr_body", "issue_body", "comment", "review", "review_comment"]
 STATUS_FIELDS = ("state", "merged", "merged_at", "closed_at", "merge_commit_sha")
-RELEASE_FIELDS = ("tag_name", "name", "created_at", "published_at", "draft", "prerelease", "html_url")
+RELEASE_FIELDS = (
+    "tag_name", "name", "created_at", "published_at", "draft", "prerelease", "html_url"
+)
 DISCUSSION_COUNT_KEYS = dict(pr_body="body", issue_body="body", comment="comments",
                              review="reviews", review_comment="review_comments")
 DISCUSSION_NOTE = "以冻结讨论池实际条数为准，不以 API 计数字段推定缺失。"
@@ -70,7 +72,9 @@ def _ref(entity):
     props, kind = entity["properties"], entity["type"]
     if kind in {"PullRequest", "Issue"} and props.get("number") is not None:
         return f"{'PR' if kind == 'PullRequest' else 'Issue'}#{props['number']}"
-    key = {"Release": "tag", "Commit": "sha", "File": "path", "Function": "qualified_name"}.get(kind)
+    key = {
+        "Release": "tag", "Commit": "sha", "File": "path", "Function": "qualified_name"
+    }.get(kind)
     if value := props.get(key):
         return f"{kind}:{value}"
     return entity["id"]
@@ -378,14 +382,18 @@ class GraphToolbox:
         groups = [_terms(query, self.repo) for query in queries]
         terms = set().union(*groups)
         permitted = set(ENTITY_TYPES if kinds is None else map(_kind, kinds))
-        exact_threads = {self._canonical_thread(key) for q in queries if (key := _thread_ref(q.strip()))}
+        exact_threads = {
+            self._canonical_thread(key) for q in queries if (key := _thread_ref(q.strip()))
+        }
         identifiers = {
             word.casefold() for query in queries
             for word in re.findall(r"[A-Za-z_][A-Za-z0-9_./:-]*", query)
             if re.search(r"[._/]|[a-z][A-Z]", word)
         }
         weights = {}
-        fts = lexical_candidate_sources(self.scoped_url, terms, force_index=True, term_weights=weights)
+        fts = lexical_candidate_sources(
+            self.scoped_url, terms, force_index=True, term_weights=weights
+        )
         candidates = {}
 
         def propose(row, relevance, preview="", hit_source_id=None):
@@ -407,8 +415,11 @@ class GraphToolbox:
                 return 0.0
             weighted = {term: weights.get(term, 1.5) *
                         (2.4 if term in identifiers else 1) for term in hits}
-            best = max((sum(weighted[t] for t in group & hits) * (1 + 0.25 * (len(group & hits) - 1))
-                        for group in groups), default=0)
+            best = max(
+                (sum(weighted[t] for t in group & hits) * (1 + 0.25 * (len(group & hits) - 1))
+                 for group in groups),
+                default=0,
+            )
             return best + 0.15 * sum(weighted.values())
 
         def thread_candidate(key, title, body, source_id):
@@ -435,7 +446,9 @@ class GraphToolbox:
             for source in sources:
                 if source["kind"] in {"pr_body", "issue_body"}:
                     prefix = "PR" if source["kind"] == "pr_body" else "Issue"
-                    thread_candidate((prefix, number), source.get("title") or "", "", source["source_id"])
+                    thread_candidate(
+                        (prefix, number), source.get("title") or "", "", source["source_id"]
+                    )
 
         for source in fts:
             mapping = discussion_mapping(source)
@@ -449,8 +462,11 @@ class GraphToolbox:
                 body = source["text"]
                 if source["kind"] == "api_response":
                     # Score the human discussion, not the repeated URLs, counts and API keys.
-                    data = next((data for data, record in self._thread_details(self._canonical_thread(key))
-                                 if record["source_id"] == source["source_id"]), {})
+                    data = next(
+                        (data for data, record in self._thread_details(self._canonical_thread(key))
+                         if record["source_id"] == source["source_id"]),
+                        {},
+                    )
                     body = data.get("body") or ""
                 thread_candidate(key, title, body, source["source_id"])
             elif kinds is None and source["kind"] not in {"git_output", "api_response"}:
@@ -458,15 +474,20 @@ class GraphToolbox:
                 positions = [lower.find(term) for term in terms if term in lower]
                 if positions:
                     preview_start = max(0, min(positions) - 55)
-                    propose({"ref": f"Source:{source['source_id']}", "kind": source["kind"], "title": title},
-                            0.65 * score(source["text"]) + score(title),
-                            source["text"][preview_start:preview_start + 260], source["source_id"])
+                    propose(
+                        {"ref": f"Source:{source['source_id']}", "kind": source["kind"],
+                         "title": title},
+                        0.65 * score(source["text"]) + score(title),
+                        source["text"][preview_start:preview_start + 260], source["source_id"],
+                    )
 
         def ranked():
             return sorted(candidates.values(), key=lambda entry: (-entry[0], entry[1]["ref"]))
 
         if self.ablation_mode == "kg_agent":
-            graph_kinds = sorted(permitted & set(ENTITY_TYPES) - {"PullRequest", "Issue"}) if terms else []
+            graph_kinds = (
+                sorted(permitted & set(ENTITY_TYPES) - {"PullRequest", "Issue"}) if terms else []
+            )
             for kind in graph_kinds:
                 for _, entity in self._search_entities(terms, [kind], min(limit * 4, 120)):
                     props = entity["properties"]
@@ -476,7 +497,10 @@ class GraphToolbox:
                     if any(str(props.get(field, "")).casefold() in terms
                            for field in ("qualified_name", "path", "sha", "tag")):
                         relevance *= 2
-                    propose(row, relevance, str(props.get("statement") or props.get("title") or row["ref"]))
+                    propose(
+                        row, relevance,
+                        str(props.get("statement") or props.get("title") or row["ref"]),
+                    )
             initial = ranked()[:limit]
             high_seeds = {row["ref"] for _, row in initial[:4]}
             numbers = sorted({key[1] for _, row in initial if (key := _thread_ref(row["ref"]))})
@@ -501,7 +525,9 @@ class GraphToolbox:
                     graph_summary["links"].append({"ref": ref, "types": link["types"]})
                     if entity["type"] == "Decision":
                         statement = str(neighbor.get("statement", ""))[:160]
-                        decisions.append({"ref": ref, "statement": statement, "status": neighbor.get("status")})
+                        decisions.append(
+                            {"ref": ref, "statement": statement, "status": neighbor.get("status")}
+                        )
                     if entity["type"] not in permitted or seed["ref"] not in high_seeds:
                         continue
                     weight = 0.8 if "Closes" in link["types"] else 0.72
@@ -541,8 +567,12 @@ class GraphToolbox:
             "id": seed, "merged": bool(merged[seed]),
             "changed_file_count": len(set().union(*(touched[c] for c in merged[seed])) - {None}),
             "decision_count": sum(entities[n]["type"] == "Decision" for n in adjacency[seed]),
-            "links": [{"entity": entities[n], "types": sorted(adjacency[seed][n])}
-                      for n in sorted(adjacency[seed], key=lambda n: (entities[n]["type"] == "Decision", n))[:8]],
+            "links": [
+                {"entity": entities[n], "types": sorted(adjacency[seed][n])}
+                for n in sorted(
+                    adjacency[seed], key=lambda n: (entities[n]["type"] == "Decision", n)
+                )[:8]
+            ],
         } for seed in selected]
 
     def _resolve(self, ref):
@@ -569,7 +599,9 @@ class GraphToolbox:
         entities = (self._entities(types=[kind]) if isinstance(self.graph, dict)
                     else self.graph.resolve_agent_entities(self.dataset_id, kind, value.casefold()))
         if kind == "Commit":
-            return [e for e in entities if (e["properties"].get("sha") or "").startswith(value.lower())]
+            return [
+                e for e in entities if (e["properties"].get("sha") or "").startswith(value.lower())
+            ]
         return [e for e in entities if value.casefold() in {
             str(e["properties"].get("name")).casefold(),
             str(e["properties"].get("qualified_name")).casefold(),
@@ -578,7 +610,9 @@ class GraphToolbox:
     def _path_page(self, seed, depth, offset, limit, edge_types=()):
         seed_id = seed["id"]
         if not isinstance(self.graph, dict):
-            return self.graph.agent_paths(self.dataset_id, seed_id, depth, offset, limit, edge_types)
+            return self.graph.agent_paths(
+                self.dataset_id, seed_id, depth, offset, limit, edge_types
+            )
         adjacent = defaultdict(list)
         for edge in self.graph["relations"]:
             if not edge_types or edge["type"] in edge_types:
@@ -598,7 +632,9 @@ class GraphToolbox:
     def _reachable_count(self, entity):
         seed = entity["id"]
         if isinstance(self.graph, dict):
-            return len({r["from_id"] for r in self._relations(types=["ReachableIn"], to_ids=[seed])})
+            return len({
+                r["from_id"] for r in self._relations(types=["ReachableIn"], to_ids=[seed])
+            })
         return self.graph.agent_reachable_count(self.dataset_id, seed)
 
     def _related(self, entity):
@@ -686,7 +722,9 @@ class GraphToolbox:
             role = {"Closes": "official_api_closes", "ClaimsToClose": "text_claims_to_close",
                     "MentionsPR": "release_mentions_pr"}.get(kind, kind)
             # Most edge proofs are short. Larger captures stay available by source ID.
-            passages.append(self._passage(source, start, min(start + 1100, end), evidence_role=role))
+            passages.append(
+                self._passage(source, start, min(start + 1100, end), evidence_role=role)
+            )
         return passages
 
     @validate_call(config=ConfigDict(strict=True))
@@ -709,7 +747,9 @@ class GraphToolbox:
             elif is_file:
                 value = ref.partition(":")[2]
                 path, revision = _file_ref(value)
-                selected = entities[0]["properties"].get("commit_sha") if len(entities) == 1 else None
+                selected = (
+                    entities[0]["properties"].get("commit_sha") if len(entities) == 1 else None
+                )
                 resolution = self._file_resolution(path, revision, selected)
             else:
                 resolution = {}
@@ -752,7 +792,9 @@ class GraphToolbox:
             kind = entity["type"]
             edge_types = (("HasRelease", "MentionsPR") if kind == "Release"
                           else ("HasRelease", "ABOUT") if kind == "Project" else ())
-            paths = self._path_page(entity, 1 if edge_types else depth, offset, limit + 1, edge_types)
+            paths = self._path_page(
+                entity, 1 if edge_types else depth, offset, limit + 1, edge_types
+            )
             representative = (self._path_page(entity, 1, 0, 5, ("ReachableIn",))
                               if kind == "Release" and offset == 0 else [])
             per_entity_paths.append([*paths[:limit], *representative])
@@ -761,13 +803,21 @@ class GraphToolbox:
         graph_paths = [paths[i] for i in range(max(map(len, per_entity_paths), default=0))
                        for paths in per_entity_paths if i < len(paths)]
         relation_ids = sorted({rid for path in graph_paths for rid in path["relation_ids"]})
-        relations = {edge["id"]: edge for edge in self._relations(ids=relation_ids)} if relation_ids else {}
-        node_ids = sorted({eid for path in graph_paths for eid in path["entity_ids"]} - subjects.keys())
-        nodes = {**subjects, **{e["id"]: e for e in self._entities(ids=node_ids)}} if node_ids else subjects
+        relations = (
+            {edge["id"]: edge for edge in self._relations(ids=relation_ids)} if relation_ids else {}
+        )
+        node_ids = sorted(
+            {eid for path in graph_paths for eid in path["entity_ids"]} - subjects.keys()
+        )
+        nodes = (
+            {**subjects, **{e["id"]: e for e in self._entities(ids=node_ids)}}
+            if node_ids else subjects
+        )
         evidence_ids = sorted({eid for edge in relations.values() for eid in edge["evidence_ids"]})
         evidence = (
             [item for item in self.graph["evidence"] if item["evidence_id"] in evidence_ids]
-            if isinstance(self.graph, dict) else self.graph.fetch_evidence(self.dataset_id, evidence_ids)
+            if isinstance(self.graph, dict)
+            else self.graph.fetch_evidence(self.dataset_id, evidence_ids)
         ) if evidence_ids else []
         source_ids = sorted({e["source_id"] for e in evidence} | (set(node_ids) - nodes.keys()))
         sources = {s["source_id"]: s for s in self._sources(ids=source_ids)} if source_ids else {}
@@ -776,8 +826,10 @@ class GraphToolbox:
             if (source and 0 <= item["start"] < item["end"] <= len(source["text"])
                     and source["text"][item["start"]:item["end"]] == item["quote"]):
                 eid = item["evidence_id"]
-                self.path_evidence[eid] = {**item, "url": source["url"], "author": source["author"],
-                                           "time": source["occurred_at"], "text_sha256": source["text_sha256"]}
+                self.path_evidence[eid] = {
+                    **item, "url": source["url"], "author": source["author"],
+                    "time": source["occurred_at"], "text_sha256": source["text_sha256"],
+                }
         related_items = []
         for entity in subjects.values():
             related_items.extend(self._related(entity))
@@ -799,7 +851,9 @@ class GraphToolbox:
                 "properties": {"title": sources.get(identity, {}).get("title") or "原文",
                                "url": sources.get(identity, {}).get("url", "")},
             } for identity in path["entity_ids"]]
-            self.paths[key] = {**path, "relations": edges, "entities": entities, "evidence_ids": eids}
+            self.paths[key] = {
+                **path, "relations": edges, "entities": entities, "evidence_ids": eids
+            }
             path_entities = {entity["id"]: entity for entity in entities}
             path_items.append({
                 "path_key": list(key), "nodes": [_ref(e) for e in entities],
@@ -826,11 +880,18 @@ class GraphToolbox:
                 shown_api.add(entity["id"])
                 key_thread = _thread_ref(_ref(entity))
                 if key_thread:
-                    supporting_items.append({**self._summary(entity),
-                                             **self._discussion_inventory(key_thread),
-                                             "passages": [p for p in self._status_passages(key_thread)
-                                                          if p["passage_id"] not in cited]})
-                elif entity["type"] == "Release" and entity["properties"].get("tag") in self._releases:
+                    supporting_items.append({
+                        **self._summary(entity),
+                        **self._discussion_inventory(key_thread),
+                        "passages": [
+                            p for p in self._status_passages(key_thread)
+                            if p["passage_id"] not in cited
+                        ],
+                    })
+                elif (
+                    entity["type"] == "Release"
+                    and entity["properties"].get("tag") in self._releases
+                ):
                     supporting_items.append({**self._summary(entity),
                                              "passages": self._release_passages(entity)})
         # Keep key paths, related comparison and some underlying evidence in the first page.
@@ -893,7 +954,9 @@ class GraphToolbox:
         for source, span_start, span_end in spans:
             size = span_end - span_start
             if size == 0 and offset == position and remaining:
-                items.append({"target": target, "source_id": source["source_id"], "empty_source": True})
+                items.append({
+                    "target": target, "source_id": source["source_id"], "empty_source": True
+                })
             start = span_start + max(0, offset - position)
             stop = min(span_end, start + remaining)
             while start < stop:
@@ -926,10 +989,12 @@ class GraphToolbox:
                 posts = self._posts(key)
                 metadata = [source for _, source in self._thread_details(key)]
                 spans = [(s, 0, len(s["text"])) for s in [*posts, *metadata]]
-                items.append({"target": target, "ref": f"{key[0]}#{key[1]}",
-                              "entity_type": THREAD_KINDS[key[0]], **self._discussion_inventory(key),
-                              **self._thread_resolution(requested, key),
-                              "passages": self._status_passages(key)})
+                items.append({
+                    "target": target, "ref": f"{key[0]}#{key[1]}",
+                    "entity_type": THREAD_KINDS[key[0]], **self._discussion_inventory(key),
+                    **self._thread_resolution(requested, key),
+                    "passages": self._status_passages(key),
+                })
             elif is_file:
                 spans, info = self._file_target(target.partition(":")[2])
             else:
@@ -990,20 +1055,29 @@ class GraphToolbox:
                 if not isinstance(sha, str) or not SHA.fullmatch(sha):
                     sha = None
             elif key:
-                items.append({"target": target, "status": ("issue_has_no_merge_commit"
-                              if self._thread_details(key) or self._posts(key) else "unresolved_thread"),
-                              **resolution, "passages": self._status_passages(key)})
+                items.append({
+                    "target": target,
+                    "status": (
+                        "issue_has_no_merge_commit"
+                        if self._thread_details(key) or self._posts(key) else "unresolved_thread"
+                    ),
+                    **resolution, "passages": self._status_passages(key),
+                })
                 continue
             elif target.casefold().startswith("file:"):
                 spans, info = self._file_target(target.partition(":")[2])
                 if spans:
-                    rows, _ = self._read_spans(target, spans, max_patch_chars, offset, line_numbers=True)
+                    rows, _ = self._read_spans(
+                        target, spans, max_patch_chars, offset, line_numbers=True
+                    )
                     items.extend({**row, **info} for row in rows[:1])
                     items.extend(rows[1:])
                     if offset + max_patch_chars < spans[0][2]:
                         next_offsets[target] = offset + max_patch_chars
                 else:
-                    items.append({"target": target, "status": "unavailable_in_frozen_sources", **info})
+                    items.append({
+                        "target": target, "status": "unavailable_in_frozen_sources", **info
+                    })
                 continue
             else:
                 sha = self._commit_sha(target)
@@ -1039,18 +1113,24 @@ class GraphToolbox:
                                                             for row in checks[:earliest])
             summary = {"target": target, "commit_sha": sha,
                        "formal_releases": len(checks),
-                       "earliest_formal_release": checks[earliest]["tag_name"] if proved_earliest else None,
+                       "earliest_formal_release": checks[earliest]["tag_name"]
+                       if proved_earliest else None,
                        "previous_excluding_release": checks[earliest - 1]["tag_name"]
                        if proved_earliest and earliest else None,
                        "excluded_from_all_formal_releases": bool(checks)
                        and all(row["contains"] is False for row in checks)}
             # Keep verdicts ahead of long fallback walks and make each tag independently pageable.
-            insertion = next((i for i, row in enumerate(items) if row.get("target") == target), len(items))
-            items[insertion:insertion] = [summary, *({"target": target, "release_check": row} for row in checks)]
+            insertion = next(
+                (i for i, row in enumerate(items) if row.get("target") == target), len(items)
+            )
+            items[insertion:insertion] = [
+                summary, *({"target": target, "release_check": row} for row in checks)
+            ]
             membership_rows = []
             if portable:
-                membership_rows, _ = self._read_spans(target, [(membership, 0, len(membership["text"]))],
-                                                       len(membership["text"]), 0)
+                membership_rows, _ = self._read_spans(
+                    target, [(membership, 0, len(membership["text"]))], len(membership["text"]), 0
+                )
                 items.extend(membership_rows[:1])
             if include_patch:
                 patch = self.receipts.get((sha, "first_parent_patch"))
@@ -1060,11 +1140,15 @@ class GraphToolbox:
                         rows, _ = self._read_spans(target, [(patch, 0, header_end)], header_end, 0,
                                                    evidence_role="first_parent_name_status")
                         items.extend(rows)
-                    items.append({"target": target, "patch_status": "truncated_at_freeze"
-                                  if patch["git_metadata"].get("truncated") else "first_parent_patch",
-                                  "first_parent": patch["git_metadata"].get("first_parent")})
-                    rows, next_offset = self._read_spans(target, [(patch, header_end, len(patch["text"]))],
-                                                         max_patch_chars, offset)
+                    items.append({
+                        "target": target,
+                        "patch_status": "truncated_at_freeze"
+                        if patch["git_metadata"].get("truncated") else "first_parent_patch",
+                        "first_parent": patch["git_metadata"].get("first_parent"),
+                    })
+                    rows, next_offset = self._read_spans(
+                        target, [(patch, header_end, len(patch["text"]))], max_patch_chars, offset
+                    )
                     items.extend(rows[:1])
                     items.extend(membership_rows[1:])
                     membership_rows = []
@@ -1079,8 +1163,10 @@ class GraphToolbox:
                            and s["git_metadata"].get("returncode") == 0]
                     patches = [s for s in raw if "\\ndiff --git" in s["text"]
                                or '"stdout": "diff --git' in s["text"]]
-                    items.append({"target": target, "patch_status": "frozen_patch_json" if patches
-                                  else "frozen_name_status_only" if raw else "frozen_patch_unavailable"})
+                    items.append({
+                        "target": target, "patch_status": "frozen_patch_json" if patches
+                        else "frozen_name_status_only" if raw else "frozen_patch_unavailable",
+                    })
                     raw = patches or raw
                     spans = [(s, 0, len(s["text"])) for s in raw]
                     if spans:
@@ -1116,31 +1202,41 @@ class GraphToolbox:
             pattern = None
         if scope == "releases":
             releases = sorted(self._releases.values(), key=lambda entry: (
-                entry[0].get("published_at") or entry[0].get("created_at") or "", entry[0]["tag_name"],
+                entry[0].get("published_at") or entry[0].get("created_at") or "",
+                entry[0]["tag_name"],
             ), reverse=True)
             rows = []
             for data, source, start, _ in releases:
-                tags = [self._passage(source, lo, hi, evidence_role="official_release_inventory_tag")
-                        for field, _, lo, hi in _fields(source, start) if field == "tag_name"]
+                tags = [
+                    self._passage(source, lo, hi, evidence_role="official_release_inventory_tag")
+                    for field, _, lo, hi in _fields(source, start) if field == "tag_name"
+                ]
                 rows.append({"kind": "release", **{key: data.get(key) for key in RELEASE_FIELDS},
                              "body_excerpt": (data.get("body") or "")[:320],
                              "source_id": source["source_id"], "passages": tags})
             pages = []
             for page, source in enumerate(self._release_pages, 1):
-                items, _ = self._read_spans("官方 /releases", [(source, 0, len(source["text"]))],
-                                            len(source["text"]), 0,
-                                            evidence_role="official_releases_page", frozen_page=page)
+                items, _ = self._read_spans(
+                    "官方 /releases", [(source, 0, len(source["text"]))], len(source["text"]), 0,
+                    evidence_role="official_releases_page", frozen_page=page,
+                )
                 pages.extend(items)
             return {"items": [*rows, *pages][offset:], "scope": scope, "total": len(releases),
                     "frozen_release_pages": len(self._release_pages),
                     "complete": bool(self._release_pages)}
         if scope == "files":
             if self._file_tree is None:
-                return {"items": [], "scope": scope, "complete": False, "status": "missing_frozen_tree"}
+                return {
+                    "items": [], "scope": scope, "complete": False, "status": "missing_frozen_tree"
+                }
             source, paths = self._file_tree
-            matching = [path for path in paths if not pattern or pattern.casefold() in path.casefold()]
-            items, _ = self._read_spans("冻结默认分支 git ls-tree", [(source, 0, len(source["text"]))],
-                                        len(source["text"]), 0)
+            matching = [
+                path for path in paths if not pattern or pattern.casefold() in path.casefold()
+            ]
+            items, _ = self._read_spans(
+                "冻结默认分支 git ls-tree", [(source, 0, len(source["text"]))],
+                len(source["text"]), 0,
+            )
             return {"items": [*items, *({"path": path} for path in matching)][offset:],
                     "scope": scope, "total": len(paths), "match_count": len(matching),
                     "pattern": pattern, "commit_sha": self.frozen_head, "complete": True}
