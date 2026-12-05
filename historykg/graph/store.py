@@ -683,7 +683,7 @@ class GraphStore:
                 dataset=dataset, seeds=seeds, limit=limit,
             )
             return list(rows)
-        pr_prefixes: dict[str, tuple[list[str], list[str]]] = {}
+        pr_prefixes: dict[str, list[tuple[list[str], list[str]]]] = {}
         seed_entities = self.fetch_entities(dataset, ids=seeds)
         for ent in seed_entities:
             if ent["type"] == "PullRequest":
@@ -700,8 +700,8 @@ class GraphStore:
                 nodes, edges = [row["iid"], row["pid"]], [row["rid"]]
                 if len(edges) <= depth:
                     paths.append({"entity_ids": nodes, "relation_ids": edges})
-                pr_prefixes.setdefault(row["pid"], (nodes, edges))
-        commits: dict[str, tuple[list[str], list[str]]] = {}
+                pr_prefixes.setdefault(row["pid"], []).append((nodes, edges))
+        commits: dict[str, list[tuple[list[str], list[str]]]] = {}
         if pr_prefixes and depth >= 1:
             for row in self.run(
                 "MATCH (pr:HGEntity {dataset_id:$dataset})-[r:MergedAs]->"
@@ -710,11 +710,12 @@ class GraphStore:
                 "RETURN pr.id AS pid, c.id AS cid, r.id AS rid ORDER BY r.id",
                 dataset=dataset, prs=sorted(pr_prefixes),
             ):
-                n, e = pr_prefixes[row["pid"]]
-                nodes, edges = [*n, row["cid"]], [*e, row["rid"]]
-                if len(edges) <= depth:
-                    paths.append({"entity_ids": nodes, "relation_ids": edges})
-                    commits[row["cid"]] = (nodes, edges)
+                for prefix_nodes, prefix_edges in pr_prefixes[row["pid"]]:
+                    nodes = [*prefix_nodes, row["cid"]]
+                    edges = [*prefix_edges, row["rid"]]
+                    if len(edges) <= depth:
+                        paths.append({"entity_ids": nodes, "relation_ids": edges})
+                        commits.setdefault(row["cid"], []).append((nodes, edges))
         last = "ReachableIn" if intent == "membership" else "Touches"
         if commits:
             for row in self.run(
@@ -724,9 +725,12 @@ class GraphStore:
                 "RETURN c.id AS cid, t.id AS tid, r.id AS rid ORDER BY r.id",
                 dataset=dataset, commits=sorted(commits),
             ):
-                n, e = commits[row["cid"]]
-                if len(e) + 1 <= depth:
-                    paths.append({"entity_ids": [*n, row["tid"]], "relation_ids": [*e, row["rid"]]})
+                for nodes, edges in commits[row["cid"]]:
+                    if len(edges) + 1 <= depth:
+                        paths.append({
+                            "entity_ids": [*nodes, row["tid"]],
+                            "relation_ids": [*edges, row["rid"]],
+                        })
         return paths[:limit]
 
     def snapshot(self, dataset: str) -> dict | None:

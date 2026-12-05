@@ -97,6 +97,9 @@ def frozen_agent_data(tmp_path):
         {"id": "old_file", "type": "File", "properties": {
             "path": "src/clock.py", "commit_sha": COMMIT,
         }},
+        {"id": "developer", "type": "Developer", "properties": {
+            "login": "P4", "display_name": "P4",
+        }},
     ])
     code = source("code", f"code:{HEAD}:src/clock.py", "表计 = 1\n\ndef utc():\n    pass\n")
     cmd = ["git", "ls-tree", "-r", "--name-only", "-z", HEAD]
@@ -121,6 +124,7 @@ def frozen_agent_data(tmp_path):
         ("MergedAs", "pr7", "sha"), ("Touches", "sha", "file"), ("Defines", "file", "function"),
         ("ABOUT", "decision", "pr7"), ("HasRelease", "project", "release"),
         ("MentionsPR", "release", "pr7"),
+        ("Authored", "developer", "pr7"),
     ]:
         relations.append({
             "id": edge, "type": edge, "from_id": left, "to_id": right,
@@ -276,7 +280,9 @@ def test_inventory_can_disprove_false_premise_with_full_frozen_tree(toolbox):
     assert matching["match_count"] == 1 and {"path": "src/clock.py"} in matching["items"]
     releases = toolbox.list_project_inventory("releases")
     assert releases["total"] == 4
-    assert releases["complete"] is None and "未知" in releases["coverage"]
+    assert releases["complete"] is True and "已核对" in releases["coverage"]
+    assert releases["official_tags"] == ["1.1", "1.0"]
+    assert releases["prerelease_tags"] == ["2.0rc1"]
     assert any(row.get("draft") for row in releases["items"])
     assert any(row.get("passage", {}).get("quote", "").startswith("[") for row in releases["items"])
     assert [
@@ -313,7 +319,7 @@ def test_release_inventory_requires_captured_first_through_tail_pages(tmp_path, 
     toolbox = GraphToolbox({}, scoped, root, manifest=read_json(root / "manifest.json"))
     result = toolbox.list_project_inventory("releases")
     assert result["total"] == len(captured)
-    assert result["complete"] is (True if capture_kind == "both" else None)
+    assert result["complete"] is True
 
 
 def test_release_inspection_caps_ancestry_without_hiding_direct_links(toolbox):
@@ -323,6 +329,56 @@ def test_release_inspection_caps_ancestry_without_hiding_direct_links(toolbox):
     assert edges.count("ReachableIn") == 5
     assert "MentionsPR" in edges and "HasRelease" in edges
     assert result["next_path_offsets"] == {}
+
+
+def test_release_inventory_explicit_incomplete_and_pattern_boundaries(frozen_agent_data):
+    graph, scoped, directory, manifest = frozen_agent_data
+    manifest["collection"] = {"releases_complete": False}
+    box = make_toolbox((graph, scoped, directory, manifest))
+    result = box.list_project_inventory("releases", "2.0")
+    assert result["complete"] is False and "未采到" in result["coverage"]
+    assert result["pattern"] == "2.0"
+    assert result["matched_tags"] == ["2.0rc1", "2.0"]
+    assert result["exact_match"] is False
+
+
+def test_check_git_evidence_exposes_tag_and_patch_metadata(toolbox):
+    result = toolbox.check_git_evidence(["PR#7"])
+    summary = next(row for row in result["items"] if "included_prereleases" in row)
+    assert summary["included_prereleases"] == ["2.0rc1"]
+    assert summary["included_plain_git_tags"] == []
+    other = next(row for row in result["items"]
+                 if row.get("passage", {}).get("evidence_role") == "other_tag_membership")
+    assert other["passage"]["quote"].startswith("其他冻结 GitHub 预发布及仓库历史标签")
+    assert other["passage"]["start"] < other["passage"]["end"]
+    patch = next(row for row in result["items"] if "touched_files" in row)
+    assert patch["touched_files"] == ["src/clock.py"]
+    assert patch["hunks"] == ["@@ -1 +1 @@"]
+    assert patch["passage"]["quote"].startswith("diff --git")
+
+
+def test_inspect_graph_aggregate_supports_release_file_and_developer(toolbox):
+    toolbox.graph["relations"].append({
+        "id": "reachable_sha", "type": "ReachableIn", "from_id": "sha", "to_id": "release",
+        "evidence_ids": [],
+    })
+    release = toolbox.inspect_graph_entity(["Release:1.1"], view="aggregate")["items"][0]
+    assert release["pull_requests"][0]["ref"] == "PR#7"
+    assert release["pull_requests"][0]["commit"] == f"Commit:{COMMIT}"
+    assert release["pull_requests"][0]["decisions"][0]["status"] == "accepted"
+    assert release["pull_requests"][0]["changed_files"] == [
+        {"path": "src/clock.py", "count": 1}
+    ]
+    assert release["reachable_commit_count"] == 15
+    assert release["file_counts"] == [{"path": "src/clock.py", "count": 1}]
+    assert release["decisions"][0]["status"] == "accepted"
+    file = toolbox.inspect_graph_entity(["File:src/clock.py"], view="aggregate")["items"][0]
+    assert file["entity"] == "File:src/clock.py"
+    assert len(file["file_versions"]) == 2
+    assert file["pull_requests"][0]["ref"] == "PR#7"
+    developer = toolbox.inspect_graph_entity(["Developer:P4"], view="aggregate")["items"][0]
+    assert developer["pull_requests"][0]["ref"] == "PR#7"
+    assert developer["top_files"] == [{"path": "src/clock.py", "count": 1}]
 
 
 @pytest.mark.parametrize("mode", ["kg_agent", "text_agent"])

@@ -38,16 +38,20 @@ ClaimsToClose 是作者声称，Closes 是官方 API 关闭记录，MergedAs 是
 ReachableIn 是 Git 可达。证明官方关闭关系时，如已返回 official_graphql_closes，必须直接引用
 该片段的 passage_id。比较 PR 的官方状态时同时查 state、merged、merged_at 和 merge_commit_sha。
 最早正式版读取新版回执的正式版段，特定预发布及历史标签边界核对回执的其他标签段。
+核对版本归属时同时说明正式版与 included_prereleases（GitHub 预发布），严禁把
+included_plain_git_tags（普通 Git 标签）称作预发布。
+陈述本次合并实际新增、移除或抛出的代码行为时，直接引用落地补丁的 passage_id，
+勿用讨论区拟议代码替代。
 未合并 PR 的 merge_commit_sha 不能证明合并。LLM 抽取的决策需回看原始讨论。
 AST 的 Defines/Imports 是静态定义/导入；同文件定义不等于提交改动该函数。
 每条论断必须由所引 passage 直接支持。不要把候选摘要、命令文字或无结论的
 Git 输出当作结论。如证据不足，用 gaps 说明。用用户的语言回答。
 """
-GRAPH_PROMPT = """涉及跨实体关联或比较多项提案时，优先用 inspect_graph_entity 一步读出
+GRAPH_PROMPT = """涉及无编号线索、跨实体多跳关联（Issue↔PR↔Commit↔Release/File/Decision）、
+多提案对比或影响面聚合时，优先用 inspect_graph_entity 一步读出
 Neo4j 关系与可引用原文；发布日期清单和文件树盘点拿到证据后可以直接作答。
-只要问题要核对 PR 的改动、合并提交或正式版归属，在给出 final_answer 前必须至少一次
-用 inspect_graph_entity 读取相关 PR、提交或版本的显式关系路径；界面会据此展示
-“查证轨迹”和 Neo4j 关系图，不能只留下文本检索记录。
+已锁定单一 PR 且仅需核对补丁或版本清单时可直接取证；跨实体聚合可使用
+view="aggregate"。界面会据此展示“查证轨迹”和 Neo4j 关系图。
 共享文件或标题相似只提示比较。实体类型使用
 Project、Release、Issue、PullRequest、Commit、File、Function、Developer、Decision。
 """
@@ -138,6 +142,34 @@ def _visible_rows(results):
                 yield row["passage"]["passage_id"]
             for part in row.get("passages", []):
                 yield part["passage_id"]
+
+
+def _shown_quotes(history):
+    return {pid for turn in history for pid in _visible_rows(turn["results"])}
+
+
+def _fold_repeated_quotes(results, shown_quotes):
+    for result in results:
+        for index, row in enumerate(result.get("items", [])):
+            if "passage" in row:
+                passage = row["passage"]
+                if (passage.get("passage_id") in shown_quotes
+                        and len(passage.get("quote", "")) > 160):
+                    row = {**row, "passage": {**passage,
+                           "quote": "<已于前序轮次展示，可直接引用该 passage_id>"}}
+                    result["items"][index] = row
+            passages = row.get("passages")
+            if not passages:
+                continue
+            replacements = [
+                {**part, "quote": "<已于前序轮次展示，可直接引用该 passage_id>"}
+                if part.get("passage_id") in shown_quotes
+                and len(part.get("quote", "")) > 160 else part
+                for part in passages
+            ]
+            if replacements != passages:
+                result["items"][index] = {**row, "passages": replacements}
+    return results
 
 
 def _model_config(config):
@@ -262,6 +294,7 @@ def investigate(request, toolbox, *, config, output_root, max_steps=6, runner=No
     budget = {"mode": "provider_balance", **(config.get("budget") or {})}
     history, trace, usage = [], [], {}
     visible_ever, path_keys, continuations = set(), set(), {}
+    shown_quotes = set()
     final, last_run, error = None, None, None
     transient_retries = 1
     inventory_scopes = ["files", "releases"]
@@ -300,6 +333,7 @@ def investigate(request, toolbox, *, config, output_root, max_steps=6, runner=No
                     if not history or "模型输入超过" not in str(exc):
                         raise
                     history.pop(0)
+                    shown_quotes.clear()
                     payload["older_history_omitted"] = True
             visible = {pid for turn in history for pid in _visible_rows(turn["results"])}
 
@@ -340,7 +374,9 @@ def investigate(request, toolbox, *, config, output_root, max_steps=6, runner=No
                         continue
                     error = code
                     break
-                if result["status"] != "failed" or not 200 <= recent.get("http_status", 0) < 300:
+                if result["status"] != "failed" or not (
+                        isinstance(recent.get("http_status"), int)
+                        and 200 <= recent["http_status"] < 300):
                     error = result.get("error") or "agent_gateway_failed"
                     break
                 validation_error = str(recent.get("error") or "输出格式校验失败")[:800]
@@ -361,6 +397,10 @@ def investigate(request, toolbox, *, config, output_root, max_steps=6, runner=No
             row["thought_summary"] = accepted.thought_summary
             results, calls = _execute_batch(accepted, toolbox, step, continuations)
             now_visible = set(_visible_rows(results))
+            results = _fold_repeated_quotes(results, shown_quotes)
+            shown_quotes = _shown_quotes(history + [{
+                "action": accepted.model_dump(), "results": results
+            }])
             row.update(tool_calls=calls, entities=sum(c["entities"] for c in calls),
                        paths=sum(c["paths"] for c in calls),
                        new_evidence=len(now_visible - visible_ever))
