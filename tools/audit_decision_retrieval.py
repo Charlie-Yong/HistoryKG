@@ -62,7 +62,9 @@ def compare(config, dataset_id, question):
                     if c["source_id"] == sid and c["start"] < end and c["end"] > start
                 ],
                 "visible_ranks": matching(visible, sid, start, end),
-                "visible_intervals": [[f["start"], f["end"]] for f in visible if f["source_id"] == sid],
+                "visible_intervals": [
+                    [f["start"], f["end"]] for f in visible if f["source_id"] == sid
+                ],
             }
         a, b = observations.values()
         reason = "两组都可见" if a["visible_ranks"] and b["visible_ranks"] else "按实际可见性记录"
@@ -90,8 +92,9 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("private_output", type=Path)
     args = parser.parse_args()
-    project = json.loads(args.config.read_text())
-    dataset_id = json.loads((Path(project["dataset_dir"]) / "manifest.json").read_text())["dataset_id"]
+    project = json.loads(args.config.read_text(encoding="utf-8"))
+    manifest = Path(project["dataset_dir"]) / "manifest.json"
+    dataset_id = json.loads(manifest.read_text(encoding="utf-8"))["dataset_id"]
     comparisons, private = [], []
     for question in QUESTIONS:
         case, inputs = compare(query_config(project), dataset_id, question)
@@ -100,28 +103,35 @@ def main():
                                "retrieval_notices": p["retrieval_notices"]}
                         for name, (p, visible) in inputs.items()})
         print(f"核对 {len(case['evidence'])} 条证据区间", flush=True)
-    args.private_output.write_text(json.dumps(private, ensure_ascii=False, indent=2) + "\n")
+    args.private_output.write_text(
+        json.dumps(private, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+    )
     args.output.with_suffix(".json").write_text(json.dumps(
         {"dataset_id": dataset_id, "context_limit": 12000, "cases": comparisons},
         ensure_ascii=False, indent=2,
-    ) + "\n")
+    ) + "\n", encoding="utf-8")
     lines = ["# 无编号历史决策题的 A/B 原文对照", "",
-             "A 和 B 共用冻结来源、关键词与逐字引文提示。下表记录同一原文区间是否完整进入两组的 12,000 字符输入。"
+             "A 和 B 共用冻结来源、关键词与逐字引文提示。"
+             "下表记录同一原文区间是否完整进入两组的 12,000 字符输入。"
              "共同列表的排名、B 的取证来源与裁剪结果见 JSON。", ""]
     for case in comparisons:
         lines.extend(["## " + case["question"], ""])
-        selected = [row for row in case["evidence"] if row["evidence_visibility"]["B"]["visible_ranks"]]
+        selected = [
+            row for row in case["evidence"] if row["evidence_visibility"]["B"]["visible_ranks"]
+        ]
         for row in selected:
             origin = SOURCE_LABEL[row["acquisition_source"]]
             a, b = row["evidence_visibility"].values()
-            status = f"A {'可见' if a['visible_ranks'] else '缺失'}，B {'可见' if b['visible_ranks'] else '缺失'}"
+            visible_a = "可见" if a["visible_ranks"] else "缺失"
+            visible_b = "可见" if b["visible_ranks"] else "缺失"
+            status = f"A {visible_a}，B {visible_b}"
             rank = str(row["shared_rank"]) if row["shared_rank"] else "未入共同前 20 名"
             lines.extend([
                 f"- **{status}**。共同检索 {rank}，B 经{origin}。{row['interpretation']}。"
                 f"原文区间 {row['start']}–{row['end']}。[出处]({row['url']})", "",
                 *["> " + part for part in row["quote"].splitlines()], "",
             ])
-    args.output.with_suffix(".md").write_text("\n".join(lines))
+    args.output.with_suffix(".md").write_text("\n".join(lines), encoding="utf-8")
 
 
 if __name__ == "__main__":

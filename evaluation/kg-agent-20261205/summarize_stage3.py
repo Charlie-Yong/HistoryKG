@@ -2,11 +2,11 @@
 
 from historical import historical
 from render_report import diagnose, metrics, score
-from run_stage2 import ARMS, HERE, WORKSPACE, read, write
+from run_stage2 import ARMS, HERE, LOCAL, read, write
 from summarize_stage2 import collect, measure, paired
 
-RUNTIME = WORKSPACE / ".local" / "eval-stage3"
-OUTPUT = WORKSPACE / "实验记录" / "stage3-修正复测与消融"
+RUNTIME = LOCAL / "eval-stage3"
+OUTPUT = RUNTIME / "reports"
 
 
 def point_table(details, out):
@@ -127,10 +127,8 @@ def render(result, anomalies):
         "",
         "## 规则和工程验收",
         "",
-        "- 实际读取课程工作区 `知识图谱/AGENTS.md`、`06-新版图谱Agent/AGENTS.md`、"
-        "`源码/AGENTS.md`、`stage2-综合实测与消融/总控摘要.md`、"
-        "`WorkBuddy/LLM 课程/AGENTS.md`，并核对图谱查证架构设计、"
-        "原公开仓 AGENTS.md、课程改进清单及课堂相关段落。",
+        "- 当时查阅了课程工作区、源码和原公开仓的协作规则、阶段 2 总控摘要、"
+        "图谱查证架构设计、课程改进清单及课堂相关段落。",
         f"- 业务代码 {result['source_revision'][:12]}。"
         f"隔离 Neo4j 5.26.0 和 PostgreSQL 回归 {regression['passed']} 通过、"
         f"{regression['skipped']} 跳过、{regression['failed']} 失败。"

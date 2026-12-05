@@ -1,4 +1,4 @@
-"""Create the final-course candidate from an explicit portable file inventory."""
+"""Create the final-course candidate with python -m tools.package_itsdangerous_course."""
 
 import argparse
 import hashlib
@@ -9,7 +9,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from historykg.io import read_json, read_jsonl, validate_dataset
 from historykg.query.frozen_git import FILENAME, default_branch_sha, git_receipts
-from tools.check_public_privacy import load_roster, scan, scan_zip
+from tools.check_public_privacy import default_roster_path, load_roster, scan, scan_zip
 from tools.package_submission import assert_public_member
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -134,7 +134,7 @@ def build(
     if package_status == REALNAME_COURSE and not realname_course:
         realname_course = True
         require_roster = True
-    roster_path = Path(roster_path) if roster_path else ROOT / ".local/member-privacy-roster.json"
+    roster_path = Path(roster_path) if roster_path else default_roster_path(ROOT)
     roster = load_roster(roster_path)
     roster_raw = read_json(roster_path) if roster_path.is_file() else {}
     if require_roster and roster is None:
@@ -286,7 +286,7 @@ def main():
     parser.add_argument("--report-pdf", type=Path)
     parser.add_argument("--deck", type=Path)
     parser.add_argument("--git-evidence-dir", type=Path,
-                        help="Optional location of generated git-evidence.jsonl beside the frozen data")
+                        help="Optional directory for generated git-evidence.jsonl")
     parser.add_argument("--roster", type=Path)
     parser.add_argument(
         "--package-status",

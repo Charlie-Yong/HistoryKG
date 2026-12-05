@@ -171,6 +171,11 @@ def load_roster(path):
     return members
 
 
+def default_roster_path(root=Path(".")):
+    current = root / "../local/member-privacy-roster.json"
+    return current if current.is_file() else root / ".local/member-privacy-roster.json"
+
+
 def git_members(staged):
     command = (
         ["git", "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"]
@@ -188,10 +193,10 @@ def main():
     group.add_argument("--staged", action="store_true")
     group.add_argument("--tracked", action="store_true")
     group.add_argument("--zip", type=Path)
-    parser.add_argument("--roster", type=Path, default=Path(".local/member-privacy-roster.json"))
+    parser.add_argument("--roster", type=Path)
     parser.add_argument("--require-roster", action="store_true")
     args = parser.parse_args()
-    roster = load_roster(args.roster)
+    roster = load_roster(args.roster or default_roster_path())
     if roster is None:
         print("成员信息未核验（未加载私有名单）")
     if args.zip:

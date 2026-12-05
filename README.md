@@ -45,6 +45,6 @@ Windows PowerShell 对应使用 `py -3.11 -m venv .venv`，再运行 `.\.venv\Sc
 | `tools/`、`config/` | 便携启动（`serve_frozen.py`）、冻结 Git 回执生成（`freeze_git_evidence.py`）、打包器与隐私扫描。 |
 | `demo/final/`、`reports/`、`output/pdf/` | v13 脱敏版 12 页 PPT、29 页论文式技术报告、图表、讲稿与追问小抄。 |
 | `evaluation/` | `kg-agent-20261205`（v13 阶段二/三实测与 21 题消融）、`itsdangerous-v2-20261126` 与 `itsdangerous-final-20261121` 独立基线。 |
-| `tests/`、`fixtures/`、`repro/` | 自动化回归测试（隔离 Neo4j/PostgreSQL 287 通过、0 跳过）、合成数据与旧版重建资源。 |
+| `tests/`、`fixtures/`、`repro/` | 自动化回归测试、合成数据与旧版重建资源。v13 全量实库回归含隔离 Neo4j 与 PostgreSQL，287 通过、0 跳过。默认离线测试基线为 217+ 通过。 |
 
 本仓库保留完整脱敏代码与材料；成员真实姓名、学号与组内互评仅保存在本地课程实名提交版，绝不纳入本仓库。早期协作规划、六人分工记录、期中材料与 Flask 基线可按原公开仓追溯：[原始提交和成员贡献历史](https://github.com/Charlie-Yong/relore-kg-archaeologist/tree/486448b77e7905c670e049418923d9e51c2cecb2)。
