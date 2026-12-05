@@ -687,7 +687,7 @@ class GraphStore:
         seed_entities = self.fetch_entities(dataset, ids=seeds)
         for ent in seed_entities:
             if ent["type"] == "PullRequest":
-                pr_prefixes[ent["id"]] = ([ent["id"]], [])
+                pr_prefixes.setdefault(ent["id"], []).append(([ent["id"]], []))
         issue_ids = [ent["id"] for ent in seed_entities if ent["type"] == "Issue"]
         if issue_ids:
             for row in self.run(

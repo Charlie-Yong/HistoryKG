@@ -326,16 +326,6 @@ class GraphToolbox:
         return [self._passage(source, left, right, evidence_role="official_release")
                 for key, _, left, right in _fields(source, start) if key in RELEASE_FIELDS]
 
-    def _entity(self, identity):
-        if isinstance(self.graph, dict):
-            return next((e for e in self.graph["entities"] if e["id"] == identity), None)
-        return next((e for e in self._entities(ids=[identity])), None)
-
-    def _relation(self, identity):
-        if isinstance(self.graph, dict):
-            return next((e for e in self.graph["relations"] if e["id"] == identity), None)
-        return next((e for e in self._relations(ids=[identity])), None)
-
     def _entities(self, *, ids=None, types=None, numbers=None, tags=None, paths=None):
         if not isinstance(self.graph, dict):
             return self.graph.fetch_entities(
@@ -759,210 +749,211 @@ class GraphToolbox:
                 compact[key] = value
         return compact
 
-    def _graph_view(self, nodes, edges):
+    def _graph_view(self, nodes_by_id, edges, *, edge_limit=40):
+        seen_edges, graph_edges, used_ids = set(), [], set()
+        for edge in edges:
+            src, dst = nodes_by_id.get(edge["from_id"]), nodes_by_id.get(edge["to_id"])
+            if not src or not dst:
+                continue
+            key = (src["id"], dst["id"], edge["type"])
+            if key in seen_edges:
+                continue
+            seen_edges.add(key)
+            used_ids.update((src["id"], dst["id"]))
+            graph_edges.append({
+                "from": _ref(src), "to": _ref(dst), "type": edge["type"],
+                "trust_tier": EDGE_SOURCES.get(edge["type"], ""),
+            })
+            if len(graph_edges) >= edge_limit:
+                break
+        node_list = [
+            nodes_by_id[eid] for eid in sorted(used_ids or nodes_by_id.keys())
+            if eid in nodes_by_id
+        ][:edge_limit + 5]
         return {
             "graph_nodes": [{"id": e["id"], "ref": _ref(e), "type": e["type"],
-                             "label": _properties_text(e) or e["id"]} for e in nodes],
-            "graph_edges": [{"from": _ref(self._entity(e["from_id"])),
-                             "to": _ref(self._entity(e["to_id"])), "type": e["type"]}
-                            for e in edges if self._entity(e["from_id"])
-                            and self._entity(e["to_id"])],
+                             "label": (_properties_text(e) or e["id"])[:60]} for e in node_list],
+            "graph_edges": graph_edges,
         }
 
-    def _about_decisions(self, subjects):
-        identities = {e["from_id"] for e in self._relations(types=["ABOUT"])
-                      if e["to_id"] in subjects}
-        rows = []
-        for identity in sorted(identities):
-            entity = self._entity(identity)
-            props = self._compact_properties(entity["properties"])
-            rows.append({"ref": _ref(entity), "status": props.get("status"),
-                         "statement": props.get("statement")})
-        return rows
+    def _aggregate_decisions(self, subject_ids):
+        if not subject_ids:
+            return {}, {}, []
+        edges = self._relations(types=["ABOUT"], to_ids=sorted(subject_ids))
+        dec_ids = sorted({e["from_id"] for e in edges})
+        dec_by_id = {e["id"]: e for e in self._entities(ids=dec_ids)} if dec_ids else {}
+        by_subject = defaultdict(list)
+        for edge in edges:
+            dec = dec_by_id.get(edge["from_id"])
+            if not dec:
+                continue
+            props = dec["properties"]
+            by_subject[edge["to_id"]].append({
+                "ref": _ref(dec), "status": props.get("status"),
+                "statement": str(props.get("statement") or "")[:120],
+            })
+        return by_subject, dec_by_id, edges
 
-    def _file_counts(self, commits, limit=25):
-        counts = defaultdict(int)
-        for edge in self._relations(types=["Touches"]):
-            if edge["from_id"] in commits:
-                entity = self._entity(edge["to_id"])
-                path = (entity or {}).get("properties", {}).get("path")
-                if path:
-                    counts[path] += 1
-        return [{"path": path, "count": count} for path, count in
-                sorted(counts.items(), key=lambda row: (-row[1], row[0]))[:limit]]
+    def _aggregate_files(self, commit_ids, limit=15):
+        if not commit_ids:
+            return [], {}, {}, []
+        edges = self._relations(types=["Touches"], from_ids=sorted(commit_ids))
+        file_ids = sorted({e["to_id"] for e in edges})
+        files_by_id = {e["id"]: e for e in self._entities(ids=file_ids)} if file_ids else {}
+        counts, per_commit = defaultdict(int), defaultdict(set)
+        for edge in edges:
+            path = (files_by_id.get(edge["to_id"]) or {}).get("properties", {}).get("path")
+            if path:
+                counts[path] += 1
+                per_commit[edge["from_id"]].add(path)
+        top = [{"path": path, "count": count} for path, count in
+               sorted(counts.items(), key=lambda row: (-row[1], row[0]))[:limit]]
+        return top, per_commit, files_by_id, edges
 
-    def _aggregate_page(self, rows, offset, limit=25):
+    def _aggregate_page(self, rows, offset, limit=12):
         return rows[offset:offset + limit], (
             offset + limit if offset + limit < len(rows) else None
         )
 
-    def _online_aggregate(self, entity, offset):
-        kind = entity["type"]
-        if kind == "Release":
-            commits = {e["from_id"] for e in
-                       self._relations(types=["ReachableIn"], to_ids=[entity["id"]])}
-            merged = self._relations(types=["MergedAs"])
-            subjects = {e["from_id"] for e in merged if e["to_id"] in commits}
-            rows = [{"ref": _ref(pr), "state": pr["properties"].get("state"),
-                     "merged_at": pr["properties"].get("merged_at"),
-                     "decisions": self._about_decisions({pr["id"]}),
-                     "changed_files": self._file_counts(
-                         {e["to_id"] for e in merged if e["from_id"] == pr["id"]}, 25)}
-                    for pr in sorted((self._entity(i) for i in subjects), key=_ref)]
-            page, next_offset = self._aggregate_page(rows, offset)
-            return {"view": "aggregate", "entity": _ref(entity),
-                    "reachable_commit_count": len(commits), "pull_requests": page,
-                    "next_offset": next_offset, "file_counts": self._file_counts(commits, 25),
-                    "decisions": self._about_decisions(subjects),
-                    "graph_nodes": [{"id": e["id"], "ref": _ref(e), "type": e["type"],
-                                     "label": _properties_text(e) or e["id"]}
-                                    for e in [entity, *map(self._entity, sorted(subjects))]],
-                    "graph_edges": [{"from": _ref(self._entity(e["from_id"])),
-                                     "to": _ref(self._entity(e["to_id"])), "type": e["type"]}
-                                    for e in [*self._relations(
-                                        types=["ReachableIn"], to_ids=[entity["id"]]), *merged]],
-                    "passages": []}
-        if kind == "File":
-            files = self._entities(types=["File"], paths=[entity["properties"].get("path")])
-            file_ids = [e["id"] for e in files]
-            commits = {e["from_id"] for e in
-                       self._relations(types=["Touches"], to_ids=file_ids)}
-            subjects = {e["from_id"] for e in self._relations(types=["MergedAs"])
-                        if e["to_id"] in commits}
-            rows = [{"ref": _ref(pr), "merged_at": pr["properties"].get("merged_at"),
-                     "decisions": self._about_decisions({pr["id"]})}
-                    for pr in sorted((self._entity(i) for i in subjects),
-                                     key=lambda e: e["properties"].get("merged_at") or "",
-                                     reverse=True)]
-            page, next_offset = self._aggregate_page(rows, offset)
-            return {"view": "aggregate", "entity": _ref(entity),
-                    "file_versions": [_ref(e) for e in files], "pull_requests": page,
-                    "next_offset": next_offset, "file_counts": self._file_counts(commits, 25),
-                    **self._graph_view([*files, *map(self._entity, sorted(subjects))],
-                                       [*self._relations(types=["Touches"], to_ids=file_ids),
-                                        *self._relations(types=["MergedAs"])]),
-                    "passages": []}
-        if kind == "Developer":
-            authored = {e["to_id"] for e in
-                        self._relations(types=["Authored"], from_ids=[entity["id"]])}
-            merged_by = {e["to_id"] for e in
-                         self._relations(types=["Merged"], from_ids=[entity["id"]])}
-            subjects = authored | merged_by
-            rows = [{"ref": _ref(pr), "role": "author" if pr["id"] in authored else "merger",
-                     "merged_at": pr["properties"].get("merged_at")}
-                    for pr in sorted((self._entity(i) for i in subjects), key=_ref)]
-            page, next_offset = self._aggregate_page(rows, offset)
-            commit_ids = {e["to_id"] for e in self._relations(types=["MergedAs"])
-                          if e["from_id"] in subjects}
-            return {"view": "aggregate", "entity": _ref(entity), "pull_requests": page,
-                    "next_offset": next_offset, "top_files": self._file_counts(commit_ids, 15),
-                    "decisions": self._about_decisions(subjects),
-                    **self._graph_view([entity, *map(self._entity, sorted(subjects))],
-                                       [*self._relations(types=["Authored"],
-                                                         from_ids=[entity["id"]]),
-                                        *self._relations(types=["Merged"],
-                                                         from_ids=[entity["id"]])]),
-                    "passages": []}
-        paths = self._path_page(entity, 1, 0, 100)
-        ids = {identity for path in paths for identity in path["entity_ids"]}
-        entities = [e for e in map(self._entity, sorted(ids)) if e]
-        relation_ids = sorted({rid for path in paths for rid in path["relation_ids"]})
-        return {"view": "aggregate", "entity": _ref(entity), "neighbor_count": len(entities) - 1,
-                "graph_nodes": [{"id": e["id"], "ref": _ref(e), "type": e["type"],
-                                 "label": _properties_text(e) or e["id"]} for e in entities],
-                "graph_edges": [{"from": _ref(self._entity(e["from_id"])),
-                                 "to": _ref(self._entity(e["to_id"])), "type": e["type"]}
-                                for e in map(self._relation, relation_ids)], "passages": []}
-
     def _aggregate(self, entity, offset):
-        if not isinstance(self.graph, dict):
-            return self._online_aggregate(entity, offset)
         kind = entity["type"]
-        entities = {e["id"]: e for e in self.graph["entities"]}
-        relations = self.graph["relations"]
-        merged_prs = defaultdict(set)
-        for edge in relations:
-            if edge["type"] == "MergedAs":
-                merged_prs[edge["to_id"]].add(edge["from_id"])
         if kind == "Release":
-            commits = {edge["from_id"] for edge in relations if edge["type"] == "ReachableIn"
-                       and edge["to_id"] == entity["id"]}
-            subjects = {pr for commit in commits for pr in merged_prs.get(commit, set())}
-            rows = []
-            for subject in sorted(subjects, key=lambda eid: _ref(entities[eid])):
-                pr = entities[subject]
-                commit_ids = {c for c, prs in merged_prs.items() if subject in prs}
-                rows.append({"ref": _ref(pr), "state": pr["properties"].get("state"),
-                             "merged_at": pr["properties"].get("merged_at"),
-                             "commit": _ref(entities[next(iter(commit_ids))]),
-                             "decisions": self._about_decisions({subject}),
-                             "changed_files": self._file_counts(commit_ids, 25)})
-            page, next_offset = self._aggregate_page(rows, offset)
-            return {"view": "aggregate", "entity": _ref(entity),
-                    "reachable_commit_count": len(commits), "pull_requests": page,
-                    "next_offset": next_offset, "file_counts": self._file_counts(commits, 25),
-                    "decisions": self._about_decisions(subjects), **self._graph_view(
-                        [entity, *[entities[i] for i in subjects]],
-                        [e for e in relations if e["type"] in {"ReachableIn", "MergedAs", "Touches"}
-                         and (e["to_id"] == entity["id"] or e["from_id"] in commits
-                              or e["from_id"] in subjects)]), "passages": []}
+            reach_edges = self._relations(types=["ReachableIn"], to_ids=[entity["id"]])
+            commit_ids = sorted({e["from_id"] for e in reach_edges})
+            merged_edges = (
+                self._relations(types=["MergedAs"], to_ids=commit_ids) if commit_ids else []
+            )
+            pr_ids = sorted({e["from_id"] for e in merged_edges})
+            prs = {e["id"]: e for e in self._entities(ids=pr_ids)} if pr_ids else {}
+            pr_to_commits = defaultdict(set)
+            for edge in merged_edges:
+                pr_to_commits[edge["from_id"]].add(edge["to_id"])
+            ordered_prs = sorted(prs.values(), key=_ref)
+            page_prs, next_offset = self._aggregate_page(ordered_prs, offset)
+            page_pr_ids = {pr["id"] for pr in page_prs}
+            page_commit_ids = {c for pid in page_pr_ids for c in pr_to_commits[pid]}
+            dec_by_pr, dec_by_id, about_edges = self._aggregate_decisions(page_pr_ids)
+            top_files, files_by_commit, _, _ = self._aggregate_files(page_commit_ids, 20)
+            commits = (
+                {e["id"]: e for e in self._entities(ids=sorted(page_commit_ids))}
+                if page_commit_ids else {}
+            )
+            rows = [{
+                "ref": _ref(pr), "state": pr["properties"].get("state"),
+                "merged_at": pr["properties"].get("merged_at"),
+                "commit": next((_ref(commits[c]) for c in sorted(pr_to_commits[pr["id"]])
+                                if c in commits), None),
+                "decisions": dec_by_pr.get(pr["id"], [])[:4],
+                "changed_files": sorted({
+                    p for c in pr_to_commits[pr["id"]] for p in files_by_commit.get(c, ())
+                })[:8],
+            } for pr in page_prs]
+            nodes = {entity["id"]: entity, **{p["id"]: p for p in page_prs}, **commits, **dec_by_id}
+            page_edges = [
+                *[e for e in merged_edges if e["from_id"] in page_pr_ids],
+                *[e for e in reach_edges if e["from_id"] in page_commit_ids],
+                *about_edges,
+            ]
+            all_decs = [d for pid in page_pr_ids for d in dec_by_pr.get(pid, [])][:12]
+            return {
+                "view": "aggregate", "entity": _ref(entity),
+                "reachable_commit_count": len(commit_ids), "total_pull_requests": len(ordered_prs),
+                "pull_requests": rows, "next_offset": next_offset,
+                "file_counts": top_files, "decisions": all_decs,
+                **self._graph_view(nodes, page_edges),
+                "passages": self._release_passages(entity),
+            }
         if kind == "File":
             path = entity["properties"].get("path")
-            files = [e for e in entities.values() if e["type"] == "File"
-                     and e["properties"].get("path") == path]
-            file_ids = {e["id"] for e in files}
-            commit_ids = {edge["from_id"] for edge in relations if edge["type"] == "Touches"
-                          and edge["to_id"] in file_ids}
-            subjects = {pr for commit in commit_ids for pr in merged_prs.get(commit, set())}
-            rows = [{"ref": _ref(entities[subject]),
-                     "merged_at": entities[subject]["properties"].get("merged_at"),
-                     "decisions": self._about_decisions({subject})}
-                    for subject in sorted(
-                        subjects,
-                        key=lambda eid: entities[eid].get("properties", {}).get("merged_at") or "",
-                        reverse=True)]
-            page, next_offset = self._aggregate_page(rows, offset)
-            return {"view": "aggregate", "entity": _ref(entity),
-                    "file_versions": [_ref(e) for e in files], "pull_requests": page,
-                    "next_offset": next_offset, "file_counts": self._file_counts(commit_ids, 25),
-                    **self._graph_view(
-                        [*files, *[entities[i] for i in subjects]],
-                        [e for e in relations if e["type"] in {"Touches", "MergedAs", "ABOUT"}
-                         and (e["to_id"] in file_ids or e["from_id"] in subjects)]),
-                    "passages": []}
+            files = self._entities(types=["File"], paths=[path]) if path else [entity]
+            files_by_id = {e["id"]: e for e in files}
+            touch_edges = self._relations(types=["Touches"], to_ids=sorted(files_by_id))
+            commit_ids = sorted({e["from_id"] for e in touch_edges})
+            merged_edges = (
+                self._relations(types=["MergedAs"], to_ids=commit_ids) if commit_ids else []
+            )
+            pr_ids = sorted({e["from_id"] for e in merged_edges})
+            prs = {e["id"]: e for e in self._entities(ids=pr_ids)} if pr_ids else {}
+            ordered_prs = sorted(
+                prs.values(), key=lambda e: e["properties"].get("merged_at") or "", reverse=True
+            )
+            page_prs, next_offset = self._aggregate_page(ordered_prs, offset)
+            page_pr_ids = {pr["id"] for pr in page_prs}
+            dec_by_pr, dec_by_id, about_edges = self._aggregate_decisions(page_pr_ids)
+            page_commit_ids = {e["to_id"] for e in merged_edges if e["from_id"] in page_pr_ids}
+            commits = (
+                {e["id"]: e for e in self._entities(ids=sorted(page_commit_ids))}
+                if page_commit_ids else {}
+            )
+            rows = [{
+                "ref": _ref(pr), "merged_at": pr["properties"].get("merged_at"),
+                "decisions": dec_by_pr.get(pr["id"], [])[:8],
+            } for pr in page_prs]
+            versions = [
+                f"File:{e['properties'].get('path')}@{sha[:12]}"
+                if (sha := e["properties"].get("commit_sha")) else _ref(e) for e in files
+            ][:30]
+            nodes = {**files_by_id, **{p["id"]: p for p in page_prs}, **commits, **dec_by_id}
+            page_edges = [
+                *[e for e in merged_edges if e["from_id"] in page_pr_ids],
+                *[e for e in touch_edges if e["from_id"] in page_commit_ids],
+                *about_edges,
+            ]
+            return {
+                "view": "aggregate", "entity": _ref(entity),
+                "file_versions": versions, "total_pull_requests": len(ordered_prs),
+                "pull_requests": rows, "next_offset": next_offset,
+                **self._graph_view(nodes, page_edges), "passages": [],
+            }
         if kind == "Developer":
-            subjects = {edge["to_id"] for edge in relations
-                        if edge["type"] in {"Authored", "Merged"}
-                        and edge["from_id"] == entity["id"]}
-            rows = [{"ref": _ref(entities[subject]),
-                     "role": "author" if any(
-                         e["type"] == "Authored" and e["from_id"] == entity["id"]
-                         and e["to_id"] == subject for e in relations) else "merger",
-                     "merged_at": entities[subject]["properties"].get("merged_at")}
-                    for subject in sorted(subjects, key=lambda eid: _ref(entities[eid]))]
-            page, next_offset = self._aggregate_page(rows, offset)
-            commit_ids = {edge["to_id"] for edge in relations if edge["type"] == "MergedAs"
-                          and edge["from_id"] in subjects}
-            return {"view": "aggregate", "entity": _ref(entity), "pull_requests": page,
-                    "next_offset": next_offset, "top_files": self._file_counts(commit_ids, 15),
-                    "decisions": self._about_decisions(subjects), **self._graph_view(
-                        [entity, *[entities[i] for i in subjects]],
-                        [e for e in relations if e["type"] in {"Authored", "Merged", "MergedAs"}
-                         and e["from_id"] in {entity["id"], *subjects}]), "passages": []}
-        adjacent = defaultdict(set)
-        for edge in relations:
-            if edge["from_id"] == entity["id"]:
-                adjacent[edge["type"]].add(edge["to_id"])
-            if edge["to_id"] == entity["id"]:
-                adjacent[edge["type"]].add(edge["from_id"])
-        nodes = [entity, *[entities[i] for ids in adjacent.values() for i in ids]]
-        edges = [e for e in relations if entity["id"] in {e["from_id"], e["to_id"]}]
-        return {"view": "aggregate", "entity": _ref(entity), "neighbor_count": len(nodes) - 1,
-                "graph_nodes": [{"id": e["id"], "ref": _ref(e), "type": e["type"],
-                                 "label": _properties_text(e) or e["id"]} for e in nodes],
-                "graph_edges": [{"from": _ref(entities[e["from_id"]]),
-                                 "to": _ref(entities[e["to_id"]]), "type": e["type"]}
-                                for e in edges], "passages": []}
+            auth_edges = self._relations(types=["Authored"], from_ids=[entity["id"]])
+            merge_edges = self._relations(types=["Merged"], from_ids=[entity["id"]])
+            authored = {e["to_id"] for e in auth_edges}
+            merged_by = {e["to_id"] for e in merge_edges}
+            pr_ids = sorted(authored | merged_by)
+            prs = {e["id"]: e for e in self._entities(ids=pr_ids)} if pr_ids else {}
+            ordered_prs = sorted(prs.values(), key=_ref)
+            page_prs, next_offset = self._aggregate_page(ordered_prs, offset)
+            page_pr_ids = {pr["id"] for pr in page_prs}
+            merged_as = (
+                self._relations(types=["MergedAs"], from_ids=sorted(page_pr_ids))
+                if page_pr_ids else []
+            )
+            commit_ids = {e["to_id"] for e in merged_as}
+            top_files, _, _, _ = self._aggregate_files(commit_ids, 15)
+            dec_by_pr, dec_by_id, about_edges = self._aggregate_decisions(page_pr_ids)
+            rows = [{
+                "ref": _ref(pr),
+                "role": ("author+merger" if pr["id"] in authored and pr["id"] in merged_by
+                         else "author" if pr["id"] in authored else "merger"),
+                "merged_at": pr["properties"].get("merged_at"),
+            } for pr in page_prs]
+            nodes = {entity["id"]: entity, **{p["id"]: p for p in page_prs}, **dec_by_id}
+            page_edges = [
+                *[e for e in (*auth_edges, *merge_edges) if e["to_id"] in page_pr_ids],
+                *about_edges,
+            ]
+            all_decs = [d for pid in page_pr_ids for d in dec_by_pr.get(pid, [])][:30]
+            return {
+                "view": "aggregate", "entity": _ref(entity),
+                "total_pull_requests": len(ordered_prs),
+                "pull_requests": rows, "next_offset": next_offset,
+                "top_files": top_files, "decisions": all_decs,
+                **self._graph_view(nodes, page_edges), "passages": [],
+            }
+        paths = self._path_page(entity, 1, 0, 50)
+        node_ids = sorted({identity for path in paths for identity in path["entity_ids"]})
+        nodes = {e["id"]: e for e in self._entities(ids=node_ids)} if node_ids else {}
+        nodes[entity["id"]] = entity
+        rel_ids = sorted({rid for path in paths for rid in path["relation_ids"]})
+        edges = self._relations(ids=rel_ids) if rel_ids else []
+        key = _thread_ref(_ref(entity))
+        return {
+            "view": "aggregate", "entity": _ref(entity),
+            "neighbor_count": max(0, len(nodes) - 1),
+            **self._graph_view(nodes, edges),
+            "passages": self._status_passages(key) if key else [],
+        }
 
     @validate_call(config=ConfigDict(strict=True))
     def inspect_graph_entity(self, entity_refs: list[str], depth: int = 2, offset: int = 0,
@@ -978,9 +969,13 @@ class GraphToolbox:
             if len(entity_refs) != 1:
                 return {"items": [{"ref": ref, "status": "aggregate_requires_single_entity"}
                                   for ref in entity_refs], "view": view}
-            resolved = self._resolve(entity_refs[0])
+            ref = entity_refs[0]
+            resolved = self._resolve(ref)
+            if not resolved and ref.casefold().startswith("file:"):
+                path, _ = _file_ref(ref.partition(":")[2].strip())
+                resolved = self._entities(types=["File"], paths=[path])
             if not resolved:
-                return {"items": [{"ref": entity_refs[0], "status": "unresolved"}], "view": view}
+                return {"items": [{"ref": ref, "status": "unresolved"}], "view": view}
             return {"items": [self._aggregate(resolved[0], offset)], "view": view}
         subjects, items, page_offsets = {}, [], {}
         resolutions = {}
@@ -1382,10 +1377,11 @@ class GraphToolbox:
                 (i for i, row in enumerate(items) if row.get("target") == target), len(items)
             )
             items[insertion:insertion] = [
-                summary, *({"target": target, "release_check": row} for row in checks)
+                summary,
+                *({"target": target, "release_check": row} for row in checks),
+                *({"target": target, "other_tag_check": row} for row in other_checks),
             ]
             membership_rows = []
-            other_membership_row = None
             if portable:
                 membership_rows, _ = self._read_spans(
                     target, [(membership, 0, len(membership["text"]))], len(membership["text"]), 0
@@ -1393,13 +1389,13 @@ class GraphToolbox:
                 items.extend(membership_rows[:1])
                 marker = membership["text"].find("\n其他冻结 GitHub 预发布及仓库历史标签")
                 if marker >= 0:
-                    other_membership_row = {
+                    items.append({
                         "target": target,
                         "passage": self._passage(
                             membership, marker + 1, len(membership["text"]),
                             evidence_role="other_tag_membership",
                         ),
-                    }
+                    })
             if include_patch:
                 patch = self.receipts.get((sha, "first_parent_patch"))
                 if patch:
@@ -1423,7 +1419,7 @@ class GraphToolbox:
                             match.group(1) for match in
                             re.finditer(r"^diff --git a/(\S+) b/\S+$", quote, re.M)
                         ))[:10]
-                        row["hunks"] = re.findall(r"^(@@ .*? @@)$", quote, re.M)[:10]
+                        row["hunks"] = re.findall(r"^(@@ [^\n]+ @@[^\n]*)", quote, re.M)[:10]
                     items.extend(rows[:1])
                     items.extend(membership_rows[1:])
                     membership_rows = []
@@ -1450,9 +1446,6 @@ class GraphToolbox:
                         if next_offset is not None:
                             next_offsets[target] = next_offset
             items.extend(membership_rows[1:])
-            if other_membership_row:
-                items.append(other_membership_row)
-            items.extend({"target": target, "other_tag_check": row} for row in other_checks)
         return {"items": items, "next_patch_offsets": next_offsets}
 
     @cached_property

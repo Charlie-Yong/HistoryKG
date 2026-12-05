@@ -347,11 +347,17 @@ def test_check_git_evidence_exposes_tag_and_patch_metadata(toolbox):
     summary = next(row for row in result["items"] if "included_prereleases" in row)
     assert summary["included_prereleases"] == ["2.0rc1"]
     assert summary["included_plain_git_tags"] == []
-    other = next(row for row in result["items"]
-                 if row.get("passage", {}).get("evidence_role") == "other_tag_membership")
+    other_idx = next(i for i, row in enumerate(result["items"]) if "other_tag_check" in row)
+    other_p_idx = next(
+        i for i, row in enumerate(result["items"])
+        if row.get("passage", {}).get("evidence_role") == "other_tag_membership"
+    )
+    patch_idx = next(i for i, row in enumerate(result["items"]) if "touched_files" in row)
+    assert other_idx < patch_idx and other_p_idx < patch_idx
+    other = result["items"][other_p_idx]
     assert other["passage"]["quote"].startswith("其他冻结 GitHub 预发布及仓库历史标签")
     assert other["passage"]["start"] < other["passage"]["end"]
-    patch = next(row for row in result["items"] if "touched_files" in row)
+    patch = result["items"][patch_idx]
     assert patch["touched_files"] == ["src/clock.py"]
     assert patch["hunks"] == ["@@ -1 +1 @@"]
     assert patch["passage"]["quote"].startswith("diff --git")
@@ -366,19 +372,21 @@ def test_inspect_graph_aggregate_supports_release_file_and_developer(toolbox):
     assert release["pull_requests"][0]["ref"] == "PR#7"
     assert release["pull_requests"][0]["commit"] == f"Commit:{COMMIT}"
     assert release["pull_requests"][0]["decisions"][0]["status"] == "accepted"
-    assert release["pull_requests"][0]["changed_files"] == [
-        {"path": "src/clock.py", "count": 1}
-    ]
+    assert release["pull_requests"][0]["changed_files"] == ["src/clock.py"]
     assert release["reachable_commit_count"] == 15
     assert release["file_counts"] == [{"path": "src/clock.py", "count": 1}]
     assert release["decisions"][0]["status"] == "accepted"
+    assert release["graph_edges"] and all("trust_tier" in e for e in release["graph_edges"])
+    assert release["passages"]
     file = toolbox.inspect_graph_entity(["File:src/clock.py"], view="aggregate")["items"][0]
     assert file["entity"] == "File:src/clock.py"
-    assert len(file["file_versions"]) == 2
+    assert len(file["file_versions"]) == 2 and all("@" in v for v in file["file_versions"])
     assert file["pull_requests"][0]["ref"] == "PR#7"
     developer = toolbox.inspect_graph_entity(["Developer:P4"], view="aggregate")["items"][0]
     assert developer["pull_requests"][0]["ref"] == "PR#7"
     assert developer["top_files"] == [{"path": "src/clock.py", "count": 1}]
+    dec = toolbox.inspect_graph_entity(["decision"], view="aggregate")["items"][0]
+    assert dec["view"] == "aggregate" and "graph_edges" in dec
 
 
 @pytest.mark.parametrize("mode", ["kg_agent", "text_agent"])

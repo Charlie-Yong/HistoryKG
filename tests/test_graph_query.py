@@ -1103,7 +1103,10 @@ def test_targeted_cypher_paths_preserves_shared_issue_prefixes():
 
         def run(self, query, **params):
             if "MATCH (n:HGEntity)" in query:
-                return [{"record": json.dumps({"id": "issue", "type": "Issue"})}]
+                return [
+                    {"record": json.dumps({"id": "issue", "type": "Issue"})},
+                    {"record": json.dumps({"id": "pr1", "type": "PullRequest"})},
+                ]
             if "Closes|ClaimsToClose" in query and params.get("issues"):
                 return [
                     {"iid": "issue", "pid": "pr1", "rid": "r1"},
@@ -1117,9 +1120,10 @@ def test_targeted_cypher_paths_preserves_shared_issue_prefixes():
             return []
 
     store = Store()
-    paths = store.targeted_cypher_paths("dataset", ["issue"], "change", 3, 50)
+    paths = store.targeted_cypher_paths("dataset", ["issue", "pr1"], "change", 3, 50)
     assert [path["entity_ids"] for path in paths] == [
         ["issue", "pr1"], ["issue", "pr2"],
-        ["issue", "pr1", "commit"], ["issue", "pr2", "commit"],
-        ["issue", "pr1", "commit", "file"], ["issue", "pr2", "commit", "file"],
+        ["pr1", "commit"], ["issue", "pr1", "commit"], ["issue", "pr2", "commit"],
+        ["pr1", "commit", "file"], ["issue", "pr1", "commit", "file"],
+        ["issue", "pr2", "commit", "file"],
     ]

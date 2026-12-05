@@ -144,25 +144,51 @@ def _visible_rows(results):
                 yield part["passage_id"]
 
 
+FOLDED_QUOTE = "<已于前序轮次展示，可直接引用该 passage_id>"
+
+
 def _shown_quotes(history):
-    return {pid for turn in history for pid in _visible_rows(turn["results"])}
+    shown = set()
+    for turn in history:
+        for result in turn["results"]:
+            for row in result.get("items", []):
+                if "passage" in row and row["passage"].get("quote") != FOLDED_QUOTE:
+                    shown.add(row["passage"]["passage_id"])
+                for part in row.get("passages", []):
+                    if part.get("quote") != FOLDED_QUOTE:
+                        shown.add(part["passage_id"])
+    return shown
+
+
+def _restore_folded_quotes(history, evidence_pool):
+    by_id = {part["passage_id"]: part["quote"] for part in evidence_pool}
+    for turn in history:
+        for result in turn["results"]:
+            for row in result.get("items", []):
+                passage = row.get("passage")
+                if passage and passage.get("quote") == FOLDED_QUOTE:
+                    passage["quote"] = by_id.get(passage["passage_id"], passage["quote"])
+                for part in row.get("passages", []):
+                    if part.get("quote") == FOLDED_QUOTE:
+                        part["quote"] = by_id.get(part["passage_id"], part["quote"])
 
 
 def _fold_repeated_quotes(results, shown_quotes):
+    if not shown_quotes:
+        return results
     for result in results:
         for index, row in enumerate(result.get("items", [])):
             if "passage" in row:
                 passage = row["passage"]
                 if (passage.get("passage_id") in shown_quotes
                         and len(passage.get("quote", "")) > 160):
-                    row = {**row, "passage": {**passage,
-                           "quote": "<已于前序轮次展示，可直接引用该 passage_id>"}}
+                    row = {**row, "passage": {**passage, "quote": FOLDED_QUOTE}}
                     result["items"][index] = row
             passages = row.get("passages")
             if not passages:
                 continue
             replacements = [
-                {**part, "quote": "<已于前序轮次展示，可直接引用该 passage_id>"}
+                {**part, "quote": FOLDED_QUOTE}
                 if part.get("passage_id") in shown_quotes
                 and len(part.get("quote", "")) > 160 else part
                 for part in passages
@@ -333,7 +359,8 @@ def investigate(request, toolbox, *, config, output_root, max_steps=6, runner=No
                     if not history or "模型输入超过" not in str(exc):
                         raise
                     history.pop(0)
-                    shown_quotes.clear()
+                    _restore_folded_quotes(history, toolbox.evidence_pool)
+                    shown_quotes = _shown_quotes(history)
                     payload["older_history_omitted"] = True
             visible = {pid for turn in history for pid in _visible_rows(turn["results"])}
 
