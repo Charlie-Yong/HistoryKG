@@ -659,3 +659,183 @@ def test_query_expansion_caption_and_inferred_evidence_path_focus(tmp_path, monk
         rendered = "\n".join(item.value for item in page.markdown)
         assert "#39" in rendered
         assert "helper" not in rendered
+
+
+def test_graph_canvas_normalizes_parallel_edges_and_escapes_xss():
+    from app.graph_canvas import normalize_subgraph, render_graph_html
+
+    subgraph = normalize_subgraph({
+        "nodes": [
+            {"id": "pr141", "ref": "PR#141", "type": "PullRequest",
+             "label": "  <script>alert(1)</script>  "},
+            {"id": "iss128", "ref": "Issue#128", "type": "Issue", "label": "move version  "},
+            {"id": "c1", "ref": "Commit:abcdef1234567890abcdef", "type": "Commit",
+             "label": "   abcdef1234567890abcdef   "},
+        ],
+        "edges": [
+            {"from": "PR#141", "to": "Issue#128", "type": "Closes", "trust_tier": "官方API"},
+            {"from": "PR#141", "to": "Issue#128", "type": "ClaimsToClose",
+             "trust_tier": "文本声称"},
+            {"from": "PR#141", "to": "Commit:abcdef1234567890abcdef", "type": "MergedAs"},
+        ],
+    })
+    assert subgraph["node_count"] == 3
+    assert subgraph["edge_count"] == 3
+    commit_node = next(n for n in subgraph["nodes"] if n["type"] == "Commit")
+    assert commit_node["short"] == "abcdef12"
+    parallel = [e for e in subgraph["edges"] if e["to"] == "Issue#128"]
+    assert len(parallel) == 2
+    assert {e["curve_total"] for e in parallel} == {2}
+    assert {e["type"]: e["dash"] for e in parallel} == {"Closes": "", "ClaimsToClose": "6,4"}
+    html = render_graph_html(subgraph, title="Test <Graph>")
+    assert "<script>alert(1)</script>" not in html
+    assert "\\u003cscript\\u003ealert(1)\\u003c/script\\u003e" in html
+    assert "Test &lt;Graph&gt;" in html
+
+
+def test_format_claim_markdown_separates_chinese_punctuation_from_urls():
+    from app.visuals import format_claim_markdown
+
+    raw = "参见 https://github.com/pallets-eco/blinker/pull/57，指向 Issue #56。"
+    assert format_claim_markdown(raw) == (
+        "参见 https://github.com/pallets-eco/blinker/pull/57 ，指向 Issue #56。"
+    )
+
+
+def test_kg_agent_subgraph_renders_metrics_and_table_when_paths_empty():
+    response = agent_result()
+    response["paths"] = []
+    response["graph_subgraph"] = {
+        "nodes": [
+            {"id": "pr141", "ref": "PR#141", "type": "PullRequest", "label": "Move version"},
+            {"id": "iss128", "ref": "Issue#128", "type": "Issue", "label": "Version in pyproject"},
+            {"id": "pr57", "ref": "PR#57", "type": "PullRequest", "label": "Unmerged draft"},
+        ],
+        "edges": [
+            {"from": "PR#141", "to": "Issue#128", "type": "Closes", "trust_tier": "官方API"},
+            {"from": "PR#57", "to": "Issue#128", "type": "ClaimsToClose", "trust_tier": "文本声称"},
+        ],
+    }
+    response["investigation_trace"][0]["tool_calls"][0].update(graph_nodes=3, graph_edges=2)
+    with patch("app.backend.get", return_value=JOB), \
+         patch("app.backend.ask", return_value=response):
+        page = observed(JOB).run()
+        page.text_input[1].set_value("盘点官方 Closes")
+        next(b for b in page.button if b.label == "查询").click().run()
+        assert not page.exception
+        metrics = {item.label: (item.value, item.delta) for item in page.metric}
+        assert metrics["Neo4j 关系路径"] == ("2 条关系", "子图 3 实体")
+        assert any("子图 3 点/2 边" in c.value for c in page.caption)
+        assert any("展开子图关系明细（2 条）" == e.label for e in page.expander)
+        assert not any("没有返回可展示的 Neo4j 关系路径" in c.value for c in page.caption)
+
+
+def test_workspace_explorer_runs_zero_llm_overview_and_project_audit(tmp_path, monkeypatch):
+    from app.explorer import _cached_explore
+
+    _cached_explore.clear()
+    manifest = {
+        "dataset_id": JOB["dataset_id"], "repo": "pallets-eco/blinker",
+        "profile_version": "full_history_v1", "sources": ["one"],
+        "retrieved_at": "2026-11-16T06:31:18Z",
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setenv("HISTORYKG_DEMO_DATASET_DIR", str(tmp_path))
+    monkeypatch.delenv("HISTORYKG_EXTRA_DATASET_DIRS", raising=False)
+    monkeypatch.delenv("HISTORYKG_REPLAY_FILE", raising=False)
+
+    def fake_explore(dataset_id, *, entity_ref=None, scope=None, **_kwargs):
+        if entity_ref == "Project":
+            return {
+                "dataset_id": dataset_id, "repo": "pallets-eco/blinker", "mode": "aggregate",
+                "item": {
+                    "view": "aggregate", "entity": "Project:pallets-eco/blinker",
+                    "official_closes_count": 1, "claims_to_close_count": 1,
+                    "official_closes": [{"pr": "PR#141", "issue": "Issue#128",
+                                         "merged": True, "state": "closed"}],
+                    "claims_to_close": [{"pr": "PR#57", "issue": "Issue#56",
+                                         "merged": False, "state": "closed"}],
+                    "graph_nodes": [
+                        {"id": "p1", "ref": "PR#141", "type": "PullRequest", "label": "PR#141"},
+                        {"id": "i1", "ref": "Issue#128", "type": "Issue", "label": "Issue#128"},
+                    ],
+                    "graph_edges": [
+                        {"from": "PR#141", "to": "Issue#128", "type": "Closes",
+                         "trust_tier": "官方API"},
+                    ],
+                    "passages": [],
+                },
+            }
+        return {
+            "dataset_id": dataset_id, "repo": "pallets-eco/blinker", "mode": "overview",
+            "retrieved_at": "2026-11-16T06:31:18Z",
+            "entity_counts": {"PullRequest": 50, "Issue": 40, "File": 20},
+            "relation_counts": {"Closes": 5, "ClaimsToClose": 5, "Imports": 12},
+            "official_releases": ["1.9.0", "1.8.2"],
+            "decision_status_counts": {"adopted": 4},
+            "top_developers": [{"login": "davidism", "pr_events": 30}],
+            "sample_files": ["src/blinker/base.py"],
+        }
+
+    with patch("app.backend.explore", side_effect=fake_explore) as explore, \
+         patch("app.backend.ask") as ask:
+        page = AppTest.from_file(APP).run()
+        assert not page.exception
+        page.session_state[f"{JOB['dataset_id']}-workspace-mode"] = "交互图谱探查（0 费用）"
+        page.run()
+        assert not page.exception
+        ask.assert_not_called()
+        metrics = {item.label: item.value for item in page.metric}
+        assert metrics["Neo4j 实体总数"] == "110"
+        assert metrics["模型调用开销"] == "0 次"
+
+        page.session_state[f"{JOB['dataset_id']}-explorer-section"] = "官方关闭审计"
+        page.run()
+        assert not page.exception
+        audit_metrics = {item.label: item.value for item in page.metric}
+        assert audit_metrics["官方 Closes（GraphQL）"] == "1 对"
+        assert audit_metrics["未合并却自称关闭"] == "1 对"
+        assert explore.call_count >= 2
+
+
+def test_ab_comparison_runs_both_kg_and_text_arms():
+    kg_res = agent_result()
+    tx_res = agent_result()
+    tx_res["query"]["filters"] = {"answer_mode": "text_agent"}
+    tx_res["paths"] = []
+    with patch("app.backend.get", return_value=JOB), \
+         patch("app.backend.ask", side_effect=[kg_res, tx_res]) as ask:
+        page = observed(JOB).run()
+        page.checkbox[0].set_value(True).run()
+        page.text_input[1].set_value("对比图谱和文本")
+        next(b for b in page.button if b.label == "查询").click().run()
+        assert not page.exception
+        assert ask.call_count == 2
+        assert ask.call_args_list[0].kwargs["answer_mode"] == "kg_agent"
+        assert ask.call_args_list[1].kwargs["answer_mode"] == "text_agent"
+        assert any("同题双臂现场对照" in s.value for s in page.subheader)
+
+
+def test_multi_dataset_demo_switcher_handles_blinker_and_itsdangerous(tmp_path, monkeypatch):
+    d1, d2 = tmp_path / "its", tmp_path / "blinker"
+    d1.mkdir()
+    d2.mkdir()
+    (d1 / "manifest.json").write_text(json.dumps({
+        "dataset_id": "ds-its", "repo": "pallets/itsdangerous",
+        "profile_version": "full_history_v1", "sources": ["a"],
+    }), encoding="utf-8")
+    (d2 / "manifest.json").write_text(json.dumps({
+        "dataset_id": "ds-blinker", "repo": "pallets-eco/blinker",
+        "profile_version": "full_history_v1", "sources": ["b"],
+    }), encoding="utf-8")
+    monkeypatch.setenv("HISTORYKG_DEMO_DATASET_DIR", str(d1))
+    monkeypatch.setenv("HISTORYKG_EXTRA_DATASET_DIRS", str(d2))
+    monkeypatch.delenv("HISTORYKG_REPLAY_FILE", raising=False)
+    page = AppTest.from_file(APP).run()
+    assert not page.exception
+    assert any(s.value == "pallets/itsdangerous" for s in page.subheader)
+    page.session_state["active-demo-repo"] = "pallets-eco/blinker"
+    page.run()
+    assert not page.exception
+    assert any(s.value == "pallets-eco/blinker" for s in page.subheader)
+    assert any(b.label == "官方 Closes 审计" for b in page.button)

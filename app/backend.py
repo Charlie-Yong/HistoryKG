@@ -3,7 +3,7 @@
 from historykg import pipeline
 from historykg.contracts import BuildRequest_v1, QueryRequest_v1
 from historykg.ingest.github import FULL_HISTORY
-from historykg.query import query
+from historykg.query import explore_graph, query
 
 
 def start(repo_url):
@@ -33,3 +33,24 @@ def ask(dataset_id, question, kind="search", *, answer_mode="kg_agent"):
         config=pipeline.query_config(pipeline.load_config()),
     )
     return result.model_dump(mode="json")
+
+
+def explore(
+    dataset_id,
+    *,
+    entity_ref=None,
+    scope=None,
+    pattern=None,
+    since_ref=None,
+    offset=0,
+):
+    """Zero-LLM read-only Neo4j explorer for overview, aggregate, and inventory views."""
+    return explore_graph(
+        dataset_id,
+        entity_ref=entity_ref,
+        scope=scope,
+        pattern=pattern,
+        since_ref=since_ref,
+        offset=offset,
+        config=pipeline.query_config(pipeline.load_config()),
+    )

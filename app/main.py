@@ -6,12 +6,15 @@ import hashlib
 import json
 import os
 from collections import Counter
+from html import escape
 from pathlib import Path
 
 import streamlit as st
 from pydantic import ValidationError
 
 from app import backend
+from app.explorer import show_explorer
+from app.graph_canvas import normalize_subgraph, render_graph_html
 from app.visuals import (
     RELATION_LEVELS,
     RELATION_NAMES,
@@ -22,6 +25,7 @@ from app.visuals import (
     evidence_badge_text,
     evidence_card_label,
     focus_lookup_paths,
+    format_claim_markdown,
     label,
     mode_label,
     ordered_paths,
@@ -36,6 +40,96 @@ STAGE_NAMES = dict(zip(STAGES, ["发现仓库", "采集讨论", "分析代码与
 STATUS_NAMES = {"queued": "等待构建", "running": "正在构建", "ready": "已就绪",
                 "partial": "部分资料可查询", "failed": "构建失败", "unsupported": "暂不支持",
                 "blocked": "构建暂停"}
+WORKSPACE_MODES = ["图谱查证问答", "交互图谱探查（0 费用）"]
+
+WORKBENCH_CSS = """<style>
+[data-testid="stMainBlockContainer"],
+.block-container {
+    padding-top: 1.25rem !important;
+    padding-bottom: 2.2rem !important;
+    padding-left: 2rem !important;
+    padding-right: 2rem !important;
+    max-width: 1360px !important;
+}
+.hk-hero {
+    background: linear-gradient(135deg, #F6FAFC 0%, #EDF5F9 60%, #F4F7FB 100%);
+    border: 1px solid #D7E4EE;
+    border-radius: 16px;
+    padding: 15px 22px 13px 22px;
+    margin-bottom: 14px;
+}
+.hk-eyebrow {
+    font-size: 0.74rem;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: #175CD3;
+    margin-bottom: 4px;
+}
+.hk-title {
+    font-size: 1.6rem;
+    font-weight: 800;
+    color: #102A43;
+    line-height: 1.2;
+    margin: 0 0 6px 0;
+}
+.hk-sub {
+    font-size: 0.9rem;
+    color: #486581;
+    margin: 0;
+}
+.hk-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 14px;
+    background: #F8FAFC;
+    border: 1px solid #DCE5EC;
+    border-radius: 11px;
+    margin: 6px 0 12px 0;
+}
+.hk-pill {
+    display: inline-block;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 700;
+}
+.hk-pill-teal {
+    background: #E6F7F4;
+    color: #087A6B;
+    border: 1px solid #B5E6DD;
+}
+.hk-strip-text {
+    font-size: 0.86rem;
+    color: #334E68;
+}
+[data-testid="stMetric"] {
+    background: #FAFCFD;
+    border: 1px solid #E1EAEF;
+    border-radius: 12px;
+    padding: 9px 11px !important;
+    overflow: hidden;
+}
+[data-testid="stMetricValue"] p {
+    font-size: 1.16rem !important;
+    line-height: 1.28 !important;
+    white-space: nowrap !important;
+    color: #102A43 !important;
+}
+[data-testid="stMetricValue"] .stMarkdownEllipsis {
+    overflow: visible !important;
+}
+[data-testid="stMetricLabel"] p {
+    font-size: 0.78rem !important;
+    font-weight: 600 !important;
+    color: #486581 !important;
+}
+[data-testid="stMetricDelta"] {
+    font-size: 0.74rem !important;
+}
+</style>"""
 
 
 def show_gaps(gaps, *, instance, full_history=False):
@@ -209,7 +303,7 @@ def show_investigation_trace(value):
                     args = tool_argument_text(tool, call.get("args") or {})
                     st.markdown(
                         f"`{TOOL_LABELS.get(tool, tool)}` · `{tool}`  "
-                        f"<span style='color:#667085'>{args}</span>",
+                        f"<span style='color:#667085'>{escape(args)}</span>",
                         unsafe_allow_html=True,
                     )
                     tool_bits = [f"工具耗时 {duration_text(call.get('duration_ms'))}"]
@@ -217,6 +311,10 @@ def show_investigation_trace(value):
                         tool_bits.append(f"实体 {call['entities']}")
                     if call.get("paths"):
                         tool_bits.append(f"路径 {call['paths']}")
+                    if call.get("graph_nodes") or call.get("graph_edges"):
+                        tool_bits.append(
+                            f"子图 {call.get('graph_nodes', 0)} 点/{call.get('graph_edges', 0)} 边"
+                        )
                     if call.get("passages"):
                         tool_bits.append(f"可见原文 {call['passages']}")
                     if call.get("error"):
@@ -256,11 +354,26 @@ def show_telemetry(value, *, evidence_only, instance="live"):
     total = (value.get("timings_ms") or {}).get("total")
     if total is None and trace:
         total = sum(float(row.get("duration_ms") or 0) for row in trace)
-    columns = st.columns([1.85, 1.0, 0.9, 1.0, 1.0, 1.35], gap="small")
+    paths = value.get("paths") or []
+    sg = value.get("graph_subgraph") or {}
+    sg_nodes = sg.get("nodes") or []
+    sg_edges = sg.get("edges") or []
+
+    columns = st.columns([1.95, 0.9, 0.85, 1.3, 1.2, 1.55], gap="small")
     columns[0].metric("当前模式", display_mode)
     columns[1].metric("总耗时", duration_text(total))
     columns[2].metric("查证步数", f"{steps} 步")
-    columns[3].metric("Neo4j 关系路径", f"{len(value.get('paths', []))} 条")
+    if paths:
+        columns[3].metric("Neo4j 关系路径", f"{len(paths)} 条")
+    elif sg_edges or sg_nodes:
+        columns[3].metric(
+            "Neo4j 关系路径",
+            f"{len(sg_edges)} 条关系",
+            f"子图 {len(sg_nodes)} 实体",
+            delta_color="off",
+        )
+    else:
+        columns[3].metric("Neo4j 关系路径", "0 条")
     columns[4].metric("逐字校验引文", f"{len(cited)} 条")
     if evidence_only:
         columns[5].metric("新增模型调用", "0 次模型调用",
@@ -293,13 +406,42 @@ def show_relation_card(value, evidence_index, anchor_prefix, relation_levels):
     )
     st.subheader(title)
     paths = ordered_paths(value["paths"], value["claims"], value["evidence"])
-    if not paths:
+    subgraph = normalize_subgraph(value.get("graph_subgraph"), paths)
+    if not paths and not (subgraph["nodes"] or subgraph["edges"]):
         st.caption("本次查询没有返回可展示的 Neo4j 关系路径。")
         return []
-    st.caption(
-        f"{len(paths)} 条可查看的显式图谱路径 · 箭头表示原始关系方向"
-        + (" · 离线查证" if requested_mode in {"evidence", "evidence_only"} else "")
-    )
+
+    if subgraph["nodes"] or subgraph["edges"]:
+        mode_note = " · 离线查证" if requested_mode in {"evidence", "evidence_only"} else ""
+        if paths:
+            st.caption(
+                f"{len(paths)} 条可查看的显式图谱路径 · 交互子图含 {subgraph['node_count']} 实体"
+                f" / {subgraph['edge_count']} 关系{mode_note}"
+            )
+        else:
+            st.caption(
+                f"本次 Neo4j 聚合查证命中 {subgraph['node_count']} 个实体、"
+                f"{subgraph['edge_count']} 条有向关系（实线=官方/Git/AST，虚线=文本声称，点线=LLM）"
+            )
+        html = render_graph_html(subgraph, height=520, title=title)
+        st.iframe(html, width="stretch", height=520)
+
+    if not paths:
+        if subgraph["edges"]:
+            with st.expander(
+                f"展开子图关系明细（{subgraph['edge_count']} 条）", expanded=False
+            ):
+                st.table([
+                    {
+                        "起点": edge["from"],
+                        "关系": f"{edge['cn_name']} ({edge['type']})",
+                        "终点": edge["to"],
+                        "证据层级": edge["trust_tier"],
+                    }
+                    for edge in subgraph["edges"]
+                ])
+        return []
+
     index = 0
     if len(paths) > 1:
         index = st.selectbox("选择关系链", range(len(paths)),
@@ -319,19 +461,24 @@ def show_relation_card(value, evidence_index, anchor_prefix, relation_levels):
             st.caption("这条链展示已知关联。答案依据请查看结论卡片的引用。")
     chart = chain_chart(path)
     if chart is not None:
-        st.altair_chart(chart, width="stretch", theme=None,
-                        key=f"{anchor_prefix}chain-{index}", alt="知识图谱关系链")
+        with st.expander("线性路径视图（Altair）", expanded=False):
+            st.altair_chart(chart, width="stretch", theme=None,
+                            key=f"{anchor_prefix}chain-{index}", alt="知识图谱关系链")
     entities = {entity["id"]: entity for entity in path.get("entities", [])}
     all_evidence = []
     for relation in path.get("relations", []):
         left, right = relation["from_id"], relation["to_id"]
-        kind = relation["type"]
-        st.write(f"{label(entities.get(left, {}), left)} → **{RELATION_NAMES.get(kind, kind)}**"
-                 f" → {label(entities.get(right, {}), right)}")
-        strength = RELATION_LEVELS.get(kind, "图谱关系")
+        rel_kind = relation["type"]
+        rel_cn = RELATION_NAMES.get(rel_kind, rel_kind)
+        st.write(
+            f"{label(entities.get(left, {}), left)} → **{rel_cn}**"
+            f" → {label(entities.get(right, {}), right)}"
+        )
+        strength = RELATION_LEVELS.get(rel_kind, "图谱关系")
         citations = evidence_links(relation.get("evidence_ids", []), evidence_index, anchor_prefix)
         st.markdown(
-            f"`{kind}` · [{strength}] · {citations}" if citations else f"`{kind}` · [{strength}]"
+            f"`{rel_kind}` · [{strength}] · {citations}"
+            if citations else f"`{rel_kind}` · [{strength}]"
         )
         all_evidence.extend(relation.get("evidence_ids", []))
     if not path.get("relations"):
@@ -376,7 +523,7 @@ def show_timeline(value, evidence_index, anchor_prefix):
     return ids
 
 
-def show_result(result, *, instance="live", full_history=False):
+def show_result(result, *, instance="live", full_history=False, repo=None):
     value = QueryResult_v1.model_validate(result).model_dump(mode="json")
     anchor_prefix = hashlib.sha256(json.dumps(
         [instance, value["dataset_id"], value["query"], value.get("run_id")],
@@ -394,6 +541,12 @@ def show_result(result, *, instance="live", full_history=False):
     relation_levels = relation_evidence_levels(value.get("paths", []))
     anchors_shown = set()
     citation_ids = list(value.get("lookup_evidence_ids", []))
+    has_visual = bool(
+        value.get("paths")
+        or value.get("timeline")
+        or (value.get("graph_subgraph") or {}).get("nodes")
+        or (value.get("graph_subgraph") or {}).get("edges")
+    )
     st.divider()
     with st.container(border=True):
         st.caption("你的问题")
@@ -418,8 +571,8 @@ def show_result(result, *, instance="live", full_history=False):
             understand_parts.append("代码符号：" + "、".join(code_symbols))
         if understand_parts:
             st.caption("检索理解（不改原问题）：" + " · ".join(understand_parts))
-        if value.get("paths") or value.get("timeline"):
-            st.markdown(f"[跳到可视化](#{anchor_prefix}visual)")
+        if has_visual:
+            st.markdown(f"[跳到交互图谱](#{anchor_prefix}visual)")
     show_telemetry(value, evidence_only=evidence_only, instance=instance)
     timings = value.get("timings_ms") or {}
     details = []
@@ -435,7 +588,7 @@ def show_result(result, *, instance="live", full_history=False):
         st.caption(" · ".join(details))
     if value.get("investigation_trace"):
         show_investigation_trace(value)
-    answer, visual = st.columns([5, 4], gap="medium")
+    answer, visual = st.columns([5, 5], gap="medium")
     with answer:
         st.subheader("原文查证" if evidence_only else "回答")
         if evidence_only:
@@ -457,8 +610,9 @@ def show_result(result, *, instance="live", full_history=False):
             status
         ](status_text)
         if external:
+            covered_repo = repo if repo == "pallets-eco/blinker" else "pallets/itsdangerous"
             st.warning(
-                "当前冻结数据只覆盖 pallets/itsdangerous。其他仓库无法核验，"
+                f"当前冻结数据只覆盖 {covered_repo}。其他仓库无法核验，"
                 "为避免编造，本次不输出猜测性结论。"
             )
         if value["error"]:
@@ -473,7 +627,7 @@ def show_result(result, *, instance="live", full_history=False):
         for n, claim in enumerate(value["claims"], 1):
             with st.container(border=True):
                 st.caption(f"结论 {n:02d}")
-                st.write(claim["text"])
+                st.write(format_claim_markdown(claim["text"]))
                 ids = claim.get("evidence_ids", [])
                 citation_ids.extend(ids)
                 show_claim_evidence(
@@ -492,7 +646,7 @@ def show_result(result, *, instance="live", full_history=False):
                     anchor_prefix, anchors_shown,
                 )
     with visual, st.container(border=True):
-        if value.get("paths") or value.get("timeline"):
+        if has_visual:
             st.markdown(f'<a id="{anchor_prefix}visual"></a>', unsafe_allow_html=True)
         if value.get("timeline"):
             citation_ids.extend(show_timeline(value, evidence_index, anchor_prefix))
@@ -532,6 +686,33 @@ def show_result(result, *, instance="live", full_history=False):
             st.json({**value, "gaps": value["gaps"][:50]}, expanded=False)
 
 
+def show_ab_summary(kg_result, text_result):
+    """Show side-by-side telemetry summary when user enabled live A/B comparison."""
+    def _stats(res):
+        usage = res.get("usage") or {}
+        tok = int(usage.get("prompt_tokens", 0) or 0) + int(usage.get("completion_tokens", 0) or 0)
+        sg = res.get("graph_subgraph") or {}
+        trace = res.get("investigation_trace") or []
+        cited = {
+            eid for c in res.get("claims", []) for eid in c.get("evidence_ids", [])
+        }
+        return {
+            "耗时": duration_text((res.get("timings_ms") or {}).get("total")),
+            "步数": f"{len(trace)} 步",
+            "子图规模": f"{len(sg.get('nodes') or [])} 实体 / {len(sg.get('edges') or [])} 关系",
+            "逐字引文": f"{len(cited)} 条",
+            "Token": f"{tok:,}" if tok else "未记录",
+        }
+
+    st.divider()
+    st.subheader("同题双臂现场对照（图谱臂 vs 文本对照臂）")
+    kg_s, tx_s = _stats(kg_result), _stats(text_result)
+    st.table([
+        {"对照臂": "图谱臂（kg_agent · 含 Neo4j）", **kg_s},
+        {"对照臂": "文本对照臂（text_agent · 无图谱）", **tx_s},
+    ])
+
+
 def show_job(job):
     job = BuildJob_v1.model_validate(job).model_dump(mode="json")
     status, stage = job["status"], job["stage"]
@@ -553,8 +734,8 @@ def show_job(job):
         st.markdown("**实际覆盖**")
         coverage = job["coverage"]
         labels = {"sources": "冻结来源", "complete_units": "完整讨论", "file_snapshots": "文件快照"}
-        for column, (key, label) in zip(st.columns(3), labels.items(), strict=True):
-            column.metric(label, coverage.get(key, "未汇总"))
+        for column, (key, title) in zip(st.columns(3), labels.items(), strict=True):
+            column.metric(title, coverage.get(key, "未汇总"))
         st.caption("覆盖本次自动限定的资料范围；同一文件的不同提交分别计为快照。")
         time_range = coverage.get("time_range", {})
         if time_range:
@@ -578,12 +759,51 @@ def show_job(job):
 
 
 def question_form(job):
-    quick_examples = [
+    its_core_examples = [
         ("为什么去掉 simplejson？", "决策原因"),
         ("PR #372 改了哪些文件？哪个正式版包含？", "改动追溯"),
         ("2.0.1 是哪天出的？", "版本发布"),
         ("为什么移除了 OAuth token 认证？", "假前提拒答"),
     ]
+    its_agg_examples = [
+        (
+            "src/itsdangerous/signer.py 的 AST 导入依赖有哪些（它导入谁、谁导入它），"
+            "哪些 PR 改过它？",
+            "AST 依赖演化",
+        ),
+        (
+            "历史上已经删除的 setup.py 在被移除前经历过哪些重要合并 PR，最终由哪个 PR 删除？",
+            "已删文件周期",
+        ),
+        (
+            "对比 2.2.0 与 2.1.2 两个正式版本，2.2.0 新增了哪些关键 PR 与核心改动？",
+            "版本增量总账",
+        ),
+        (
+            "https://github.com/pallets/flask/pull/5000 这个 PR 改了什么？",
+            "越仓拦截",
+        ),
+    ]
+    blinker_examples = [
+        (
+            "盘点 blinker 全仓 GitHub GraphQL 官方确认的 Closes 边与文本声称的 ClaimsToClose 边，"
+            "指出差异及是否存在未合并却自称关闭的 PR？",
+            "官方 Closes 审计",
+        ),
+        (
+            "对比 1.9.0 与 1.8.2 两个正式版本，1.9.0 新增了哪些关键 PR 与主要变更？",
+            "版本增量总账",
+        ),
+        (
+            "src/blinker/base.py 在 AST 里导入了哪些模块、被哪些模块导入，近期哪些 PR 改过它？",
+            "核心文件依赖",
+        ),
+        (
+            "blinker 是否内置支持 Redis Pub/Sub 跨进程分布式信号广播？请给出冻结仓证据。",
+            "Redis 假前提",
+        ),
+    ]
+
     answer_mode = st.radio(
         "查询模式",
         ["kg_agent", "fast", "evidence_only"],
@@ -615,18 +835,40 @@ def question_form(job):
             }[k],
             key=f"{job['dataset_id']}-query-kind",
         )
+        compare_text = st.checkbox(
+            "同时运行文本对照臂（A/B 现场对比，仅智能图谱模式生效）",
+            value=False,
+            key=f"{job['dataset_id']}-ab-compare",
+            help="对同一问题再跑一次无图谱 text_agent 对照臂，用于课堂现场直观比较。",
+        )
+
     chosen_question = None
     if submitted and question.strip():
         chosen_question = question.strip()
     elif job.get("repo") == "pallets/itsdangerous":
         st.caption("快速演示示例（点击直接提问）：")
-        cols = st.columns(len(quick_examples))
-        for idx, (col, (ex_q, tag)) in enumerate(zip(cols, quick_examples, strict=True)):
-            if col.button(tag, key=f"demo-ex-{idx}", help=ex_q):
+        cols = st.columns(len(its_core_examples))
+        for idx, (col, (ex_q, tag)) in enumerate(zip(cols, its_core_examples, strict=True)):
+            if col.button(tag, key=f"demo-ex-{idx}", help=ex_q, width="stretch"):
                 chosen_question = ex_q
+        st.caption("图谱跨实体聚合与合规边界亮点题：")
+        agg_cols = st.columns(len(its_agg_examples))
+        for idx, (col, (ex_q, tag)) in enumerate(zip(agg_cols, its_agg_examples, strict=True)):
+            if col.button(tag, key=f"demo-agg-{idx}", help=ex_q, width="stretch"):
+                chosen_question = ex_q
+    elif job.get("repo") == "pallets-eco/blinker":
+        st.caption("Blinker 跨仓零代码迁移亮点题（点击直接提问）：")
+        cols = st.columns(len(blinker_examples))
+        for idx, (col, (ex_q, tag)) in enumerate(zip(cols, blinker_examples, strict=True)):
+            if col.button(tag, key=f"demo-blinker-{idx}", help=ex_q, width="stretch"):
+                chosen_question = ex_q
+
     if chosen_question:
+        run_ab = compare_text and answer_mode == "kg_agent"
         spinner = (
-            "沿 Neo4j 图谱逐步查证，并逐字核对冻结原文…"
+            "正在同题运行图谱臂 + 文本对照臂，用于现场对比…"
+            if run_ab
+            else "沿 Neo4j 图谱逐步查证，并逐字核对冻结原文…"
             if answer_mode == "kg_agent"
             else "检索本机冻结证据并核对原文…"
         )
@@ -636,30 +878,97 @@ def question_form(job):
                     job["dataset_id"], chosen_question, kind, answer_mode=answer_mode
                 )
                 st.session_state["answer"] = (job["dataset_id"], result)
+                if run_ab:
+                    tx = backend.ask(
+                        job["dataset_id"], chosen_question, kind, answer_mode="text_agent"
+                    )
+                    st.session_state["ab_text_answer"] = (job["dataset_id"], tx)
+                else:
+                    st.session_state.pop("ab_text_answer", None)
             except Exception:
                 st.error("查询调用失败，请由安装者检查服务连接。")
                 st.session_state.pop("answer", None)
+                st.session_state.pop("ab_text_answer", None)
+
     saved = st.session_state.get("answer")
     if saved and saved[0] == job["dataset_id"]:
-        show_result(saved[1], full_history=job["profile_version"] == "full_history_v1")
+        ab_saved = st.session_state.get("ab_text_answer")
+        full = job["profile_version"] == "full_history_v1"
+        if ab_saved and ab_saved[0] == job["dataset_id"]:
+            show_ab_summary(saved[1], ab_saved[1])
+            tab_kg, tab_tx = st.tabs(["图谱臂结果（kg_agent）", "文本对照臂结果（text_agent）"])
+            with tab_kg:
+                show_result(
+                    saved[1], instance="live-kg", full_history=full, repo=job.get("repo"),
+                )
+            with tab_tx:
+                show_result(
+                    ab_saved[1], instance="live-tx", full_history=full, repo=job.get("repo"),
+                )
+        else:
+            show_result(saved[1], full_history=full, repo=job.get("repo"))
+
+
+def show_workspace(dataset):
+    """Switch cleanly between Q&A workbench (default) and zero-LLM Graph Explorer."""
+    mode = st.segmented_control(
+        "工作台模式",
+        WORKSPACE_MODES,
+        default=WORKSPACE_MODES[0],
+        label_visibility="collapsed",
+        key=f"{dataset['dataset_id']}-workspace-mode",
+    ) or WORKSPACE_MODES[0]
+    if mode == WORKSPACE_MODES[1]:
+        show_explorer(dataset)
+    else:
+        question_form(dataset)
+
+
+def _read_manifest_dataset(directory: str) -> dict:
+    manifest = json.loads((Path(directory) / "manifest.json").read_text(encoding="utf-8"))
+    return {
+        "dataset_id": manifest["dataset_id"],
+        "profile_version": manifest["profile_version"],
+        "repo": manifest["repo"],
+        "retrieved_at": manifest.get("retrieved_at"),
+        "source_count": len(manifest["sources"]),
+    }
 
 
 def show_frozen_dataset(directory):
-    try:
-        manifest = json.loads((Path(directory) / "manifest.json").read_text(encoding="utf-8"))
-        dataset = {key: manifest[key] for key in ("dataset_id", "profile_version", "repo")}
-        repo = manifest["repo"]
-        source_count = len(manifest["sources"])
-    except (OSError, ValueError, KeyError, TypeError):
-        st.error("无法读取冻结数据的清单。请检查演示数据的位置。")
-        return
-    st.subheader(repo)
-    frozen_at = manifest.get("retrieved_at")
-    scope = f"冻结于 {frozen_at[:10]} · {source_count:,} 条来源" if frozen_at else (
-        f"{source_count:,} 条冻结来源"
+    dirs = [directory]
+    extra = os.environ.get("HISTORYKG_EXTRA_DATASET_DIRS", "")
+    for item in extra.split(os.pathsep):
+        cleaned = item.strip()
+        if cleaned and cleaned not in dirs:
+            dirs.append(cleaned)
+    datasets = []
+    for path in dirs:
+        try:
+            datasets.append(_read_manifest_dataset(path))
+        except (OSError, ValueError, KeyError, TypeError):
+            if path == directory:
+                st.error("无法读取冻结数据的清单。请检查演示数据的位置。")
+                return
+    active = datasets[0]
+    if len(datasets) > 1:
+        by_repo = {d["repo"]: d for d in datasets}
+        selected_repo = st.segmented_control(
+            "切换已载入的冻结仓库",
+            list(by_repo.keys()),
+            default=datasets[0]["repo"],
+            key="active-demo-repo",
+        ) or datasets[0]["repo"]
+        active = by_repo[selected_repo]
+    st.subheader(active["repo"])
+    frozen_at = active.get("retrieved_at")
+    scope = (
+        f"冻结于 {frozen_at[:10]} · {active['source_count']:,} 条来源"
+        if frozen_at
+        else f"{active['source_count']:,} 条冻结来源"
     )
     st.caption(scope)
-    question_form(dataset)
+    show_workspace(active)
 
 
 @st.fragment(run_every="3s")
@@ -681,30 +990,22 @@ def current_job():
             except Exception:
                 st.error("恢复失败，请由安装者检查后端配置。")
     if ready:
-        question_form(job)
+        show_workspace(job)
 
 
 def main():
     st.set_page_config(page_title="项目历史知识图谱", page_icon="🔎", layout="wide")
+    st.markdown(WORKBENCH_CSS, unsafe_allow_html=True)
     st.markdown(
-        """<style>
-        [data-testid="stMetricValue"] p {
-            font-size: 1.45rem !important;
-            line-height: 1.25 !important;
-            white-space: nowrap !important;
-        }
-        [data-testid="stMetricValue"] .stMarkdownEllipsis {
-            overflow: visible !important;
-        }
-        [data-testid="stMetricLabel"] p {
-            font-size: 0.82rem !important;
-        }
-        </style>""",
+        '<div class="hk-hero">'
+        '<div class="hk-eyebrow">HISTORYKG · 开源项目演化知识图谱</div>'
+        '<div class="hk-title">项目历史知识图谱工作台</div>'
+        '<p class="hk-sub">'
+        '9 类实体 · 14 类有向关系 · 五级证据分层 · 逐字 Unicode 引文核验 · 支持零费用离线直览 Neo4j'
+        '</p>'
+        '</div>',
         unsafe_allow_html=True,
     )
-    st.caption("HISTORYKG  /  开源项目考古")
-    st.title("项目历史知识图谱")
-    st.write("提问，查看答案、关系和 GitHub 原文。")
     replay_path = os.environ.get("HISTORYKG_REPLAY_FILE")
     if replay_path:
         try:
@@ -719,7 +1020,8 @@ def main():
                     if response["dataset_id"] != job["dataset_id"]:
                         raise ValueError("重放数据版本不一致")
                     show_result(response, instance=f"replay-{index}",
-                                full_history=job["profile_version"] == "full_history_v1")
+                                full_history=job["profile_version"] == "full_history_v1",
+                                repo=job.get("repo"))
             with st.expander("冻结响应来源记录"):
                 st.json(replay.get("provenance", {}), expanded=False)
         except (KeyError, ValueError, OSError, ValidationError):

@@ -111,6 +111,14 @@ def duration_text(value):
     return f"{milliseconds:.0f} ms"
 
 
+_URL_CJK_PUNCT_RE = re.compile(r"(https?://[^\s<>()]+?)([，。；：、）！？》】])")
+
+
+def format_claim_markdown(text):
+    """Prevent markdown autolink from absorbing trailing Chinese punctuation after bare URLs."""
+    return _URL_CJK_PUNCT_RE.sub(r"\1 \2", str(text or ""))
+
+
 def relation_evidence_levels(paths):
     """Map relation evidence ids to the five public evidence-strength labels."""
     by_evidence = {}
@@ -200,23 +208,30 @@ def tool_argument_text(tool, args):
         "queries": "关键词",
         "kinds": "类型",
         "entity_refs": "实体",
+        "view": "视图",
+        "since_ref": "基准版本",
         "targets": "目标",
         "scope": "范围",
         "pattern": "筛选",
         "depth": "深度",
+        "offset": "偏移",
         "limit": "上限",
         "include_patch": "含补丁",
         "max_chars_per_target": "每项字符",
     }
+    view_names = {"aggregate": "聚合总账", "paths": "邻居路径"}
     parts = []
     for key in (
-        "queries", "entity_refs", "targets", "scope", "pattern", "kinds",
-        "depth", "limit", "include_patch", "max_chars_per_target",
+        "queries", "entity_refs", "view", "since_ref", "targets", "scope",
+        "pattern", "kinds", "depth", "offset", "limit", "include_patch",
+        "max_chars_per_target",
     ):
         if key not in args:
             continue
         value = args[key]
-        if isinstance(value, (list, tuple)):
+        if key == "view" and isinstance(value, str):
+            shown = view_names.get(value, value)
+        elif isinstance(value, (list, tuple)):
             shown = "、".join(str(item) for item in value[:3])
             if len(value) > 3:
                 shown += f" 等 {len(value)} 项"
@@ -361,4 +376,75 @@ def chain_chart(path):
         (rail + arrows + dots + types + names + edge_names)
         .properties(height=max(140, 64 * len(nodes)), background="#F1F8FA")
         .configure_view(stroke=None)
+    )
+
+
+def entity_distribution_chart(entity_counts):
+    """Horizontal bar chart of entity counts across the 9 schema types."""
+    rows = []
+    for kind, count in (entity_counts or {}).items():
+        if not count:
+            continue
+        cn, color = NODE_TYPES.get(kind, (kind, "#64748B"))
+        rows.append({"label": f"{cn} ({kind})", "count": int(count), "color": color})
+    if not rows:
+        return None
+    rows.sort(key=lambda r: (-r["count"], r["label"]))
+    base = alt.Chart(alt.Data(values=rows)).encode(
+        y=alt.Y("label:N", sort="-x", title=None, axis=alt.Axis(labelLimit=180)),
+        x=alt.X("count:Q", title="数量"),
+    )
+    bars = base.mark_bar(cornerRadiusEnd=5, height=18).encode(
+        color=alt.Color("color:N", scale=None, legend=None),
+        tooltip=[alt.Tooltip("label:N", title="实体类型"), alt.Tooltip("count:Q", title="数量")],
+    )
+    labels = base.mark_text(align="left", dx=5, fontSize=11, color="#334155").encode(
+        text=alt.Text("count:Q", format=",")
+    )
+    return (
+        (bars + labels)
+        .properties(height=max(180, 28 * len(rows)), background="#FFFFFF")
+        .configure_view(stroke=None)
+        .configure_axis(gridColor="#EDF2F7", domainColor="#CBD5E1")
+    )
+
+
+def relation_distribution_chart(relation_counts):
+    """Horizontal bar chart of directed relations colored by 5-level evidence strength."""
+    rows = []
+    for rtype, count in (relation_counts or {}).items():
+        if not count:
+            continue
+        tier = RELATION_LEVELS.get(rtype, "官方API")
+        _, fg = EVIDENCE_COLORS.get(tier, ("#F2F4F7", "#475467"))
+        cn = RELATION_NAMES.get(rtype, rtype)
+        rows.append({
+            "label": f"{cn} ({rtype})",
+            "count": int(count),
+            "tier": tier,
+            "color": fg,
+        })
+    if not rows:
+        return None
+    rows.sort(key=lambda r: (-r["count"], r["label"]))
+    base = alt.Chart(alt.Data(values=rows)).encode(
+        y=alt.Y("label:N", sort="-x", title=None, axis=alt.Axis(labelLimit=195)),
+        x=alt.X("count:Q", title="数量"),
+    )
+    bars = base.mark_bar(cornerRadiusEnd=5, height=18).encode(
+        color=alt.Color("color:N", scale=None, legend=None),
+        tooltip=[
+            alt.Tooltip("label:N", title="有向关系"),
+            alt.Tooltip("tier:N", title="证据层级"),
+            alt.Tooltip("count:Q", title="数量"),
+        ],
+    )
+    labels = base.mark_text(align="left", dx=5, fontSize=11, color="#334155").encode(
+        text=alt.Text("count:Q", format=",")
+    )
+    return (
+        (bars + labels)
+        .properties(height=max(200, 26 * len(rows)), background="#FFFFFF")
+        .configure_view(stroke=None)
+        .configure_axis(gridColor="#EDF2F7", domainColor="#CBD5E1")
     )
