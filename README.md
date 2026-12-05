@@ -2,9 +2,9 @@
 
 HistoryKG 是复旦《知识图谱概念与技术》2026 秋第九组的「GitHub 项目考古学家」系统。它将开源仓库中分散在 Issue、PR、评审评论、Git 提交、代码快照与正式发布里的演化事实构建为 **9 类实体、14 类有向关系、五级证据分层** 的显式知识图谱（Neo4j 5.26 + SQLite FTS5）。
 
-## 本仓库主线（v13 脱敏版）
+## Charlie-Yong/HistoryKG（v13 脱敏主线）
 
-**`main` 分支已升级至 v13（图谱赋能 LLM 自主查证 / KG-empowered Agent）**，保留前期 HistoryKG v2 全部历史冻结基线实验（主仓库 `pallets/itsdangerous`，跨仓零代码迁移验证 `pallets-eco/blinker`）。
+**`Charlie-Yong/HistoryKG` 是代码与文档的唯一公开主仓，`main` 从 v13（图谱赋能 LLM 自主查证）起步**，保留前期 HistoryKG v2 全部历史冻结基线实验（主仓库 `pallets/itsdangerous`，跨仓零代码迁移验证 `pallets-eco/blinker`）。
 
 - **架构升级**：将本地 Neo4j 图谱、SQLite 标题/全文索引、完整冻结讨论与便携冻结 Git 核验回执（`git-evidence.jsonl`，含正式版/预发布/历史标签核验及第一父提交逐行补丁）封装为 5 个只读本地工具，允许开启适度思考的 LLM 多步按需查证与自我纠偏，工作台透明呈现「查证轨迹（图谱导航过程）」、五级证据卡片与 Neo4j 关系路径图，同时保留「快速单轮回答」与严格零模型调用的「只查证据（可离线）」。
 - **核心实测结果（阶段三通用修正后）**：
@@ -27,11 +27,15 @@ HistoryKG 是复旦《知识图谱概念与技术》2026 秋第九组的「GitHu
 
 ```sh
 python3.11 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip install -r requirements.txt pypdf
 .venv/bin/python -m pytest -q
 ```
 
-Windows PowerShell 对应使用 `py -3.11 -m venv .venv`，再运行 `.\.venv\Scripts\python.exe -m pip install -r requirements.txt` 和 `.\.venv\Scripts\python.exe -m pytest -q`。从脱敏彩排包冷启动工作台见 [安装与五分钟讲稿](demo/final/ItsDangerous-操作与讲稿.md)。从公开仓库 URL 建图需要自行配置采集、Neo4j 5.26 和模型通道。[采集器说明](docs/collector.md) · [图谱检索说明](docs/graph_query.md) · [流水线接口](docs/public_interfaces.md)
+Windows PowerShell 对应使用 `py -3.11 -m venv .venv`，再运行 `.\.venv\Scripts\python.exe -m pip install -r requirements.txt pypdf` 和 `.\.venv\Scripts\python.exe -m pytest -q`。从脱敏彩排包冷启动工作台见 [安装与五分钟讲稿](demo/final/ItsDangerous-操作与讲稿.md)。从公开仓库 URL 建图需要自行配置采集、Neo4j 5.26 和模型通道。[采集器说明](docs/collector.md) · [图谱检索说明](docs/graph_query.md) · [流水线接口](docs/public_interfaces.md)
+
+## 规范开发与 PR 提交流程
+
+从最新 `main` 切主题分支，暂存改动并通过 pytest、ruff 和带私有名单的隐私扫描，再用 Conventional Commit 提交。推分支开 PR，两项必需 CI 通过并经用户确认后 Squash Merge。[检查命令与本机 hook](AGENTS.md)
 
 ## 目录结构
 

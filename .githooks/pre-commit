@@ -1,0 +1,5 @@
+#!/bin/sh
+if [ "$(git symbolic-ref --quiet --short HEAD)" = main ]; then
+    printf '%s\n' '请先切出功能/文档分支再提交（git checkout -b feat/...）。' >&2
+    exit 1
+fi

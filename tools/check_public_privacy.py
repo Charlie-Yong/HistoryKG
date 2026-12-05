@@ -6,6 +6,7 @@ import io
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path, PurePosixPath
 from zipfile import BadZipFile, ZipFile
 
@@ -39,7 +40,7 @@ def _texts(name, data):
     elif suffix == ".pdf":
         # The host PDF reader decodes embedded font mappings before matching.
         result = subprocess.run(
-            ["/usr/bin/python3", "-c",
+            [sys.executable, "-c",
              "import io,sys; from pypdf import PdfReader; "
              "print('\u000c'.join(p.extract_text() for p in PdfReader(io.BytesIO(sys.stdin.buffer.read())).pages))"],
             input=data, capture_output=True, check=True,
