@@ -4,6 +4,7 @@ import argparse
 import getpass
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -45,6 +46,7 @@ def _texts(name, data):
              "print('\u000c'.join(p.extract_text() "
              "for p in PdfReader(io.BytesIO(sys.stdin.buffer.read())).pages))"],
             input=data, capture_output=True, check=True,
+            env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
         )
         yield "", result.stdout.decode("utf-8")
     elif b"\0" not in data[:8192]:
