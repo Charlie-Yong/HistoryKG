@@ -22,10 +22,11 @@ from historykg.query import query
 
 HERE = Path(__file__).resolve().parent
 WORKSPACE = HERE.parents[2]
+LOCAL = WORKSPACE / "local"
 NEO4J = "bolt://127.0.0.1:17687"
 STAGE3_NEO4J = "bolt://127.0.0.1:18687"
 ARMS = ("kg_agent", "text_agent", "evidence_only")
-REPOS = {"itsdangerous": "frozen-itsdangerous", "blinker": "frozen-blinker"}
+REPOS = ("itsdangerous", "blinker")
 
 
 def read(path):
@@ -190,7 +191,8 @@ def main():
     parser.add_argument("group", choices=list("ABCDEF"))
     parser.add_argument("--stage", choices=[2, 3], type=int, default=2)
     parser.add_argument("--attempt", default="first")
-    parser.add_argument("--local", type=Path, default=WORKSPACE / ".local")
+    parser.add_argument("--local", type=Path, default=LOCAL)
+    parser.add_argument("--datasets", type=Path, help="Frozen package root (default: LOCAL/datasets)")
     args = parser.parse_args()
     if args.group == "F" and args.stage != 3:
         parser.error("F is a Stage 3 holdout")
@@ -203,7 +205,8 @@ def main():
     neo4j = STAGE3_NEO4J if args.stage == 3 else NEO4J
     group = runtime / args.attempt / args.group
     group.mkdir(parents=True, exist_ok=False)
-    dataset = local / REPOS["blinker" if args.group == "E" else "itsdangerous"]
+    datasets = args.datasets.resolve() if args.datasets else local / "datasets"
+    dataset = datasets / ("blinker" if args.group == "E" else "itsdangerous")
     sources, hashes = load_pool(dataset)
     dataset_id = read(dataset / "manifest.json")["dataset_id"]
     hashes["manifest.json"] = file_sha(dataset / "manifest.json")

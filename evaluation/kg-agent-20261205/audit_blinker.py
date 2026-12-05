@@ -5,7 +5,7 @@ from pathlib import Path
 
 from historykg.graph.store import GraphStore
 
-from run_stage2 import NEO4J, WORKSPACE, read, write
+from run_stage2 import LOCAL, NEO4J, read, write
 
 CASES = (("BL2", 128, 141), ("BL7", 173, 174))
 
@@ -26,10 +26,11 @@ ORDER BY f.path
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--attempt", default="first")
-    parser.add_argument("--local", type=Path, default=WORKSPACE / ".local")
-    parser.add_argument("--out", type=Path, default=WORKSPACE / "实验记录" / "stage2-综合实测与消融")
+    parser.add_argument("--local", type=Path, default=LOCAL)
+    parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     run = args.local / "eval-stage2" / args.attempt / "E"
+    args.out = args.out or args.local / "eval-stage2/reports"
     output = {}
     with GraphStore({"neo4j_uri": NEO4J}) as graph:
         for qid, issue, pr in CASES:

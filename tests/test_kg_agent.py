@@ -1,14 +1,15 @@
 import json
 from contextlib import nullcontext
 
+import httpx
 import pytest
 import test_agent_tools
 from test_agent_tools import DATASET, make_toolbox
 
 from historykg.contracts import QueryRequest_v1
-from historykg.llm import gateway
+from historykg.llm import BudgetLedger, gateway
 from historykg.query import service
-from historykg.query.agent import MAX_TOOL_CHARACTERS, investigate
+from historykg.query.agent import MAX_TOOL_CHARACTERS, CallTools, _execute_batch, investigate
 
 # Register the shared fixtures in this module.
 frozen_agent_data = test_agent_tools.frozen_agent_data
@@ -165,6 +166,75 @@ def test_page_continuation_limits_output_and_hidden_ids_cannot_be_cited(toolbox,
         cite_unseen, continue_reading, final,
     ]))
     assert result["status"] == "ok"
+
+
+@pytest.mark.parametrize("size", [15_000, 50_000])
+def test_oversized_tool_row_continuation_advances(toolbox, monkeypatch, size):
+    following = {"ref": "PR#7"}
+    oversized = {"description": "证" * size}
+    next_offsets = {"PR#7": 60_000}
+
+    def execute(tool, args):
+        if tool == "read_source":
+            return {"items": [oversized, following], "next_offsets": next_offsets}
+        return {"items": []}
+
+    monkeypatch.setattr(toolbox, "execute", execute)
+    batch = CallTools.model_validate(tools(
+        ("read_source", {"targets": ["PR#7"]}), *[("search_graph", {})] * 3,
+    ))
+    continuations = {}
+    results, _ = _execute_batch(batch, toolbox, 1, continuations)
+    first = results[0]
+    assert len(gateway.canonical(results)) <= MAX_TOOL_CHARACTERS
+    if size < MAX_TOOL_CHARACTERS:
+        assert first["items"] == [oversized]
+    else:
+        assert first["next_offsets"] == next_offsets
+    token = first["continuation"]
+    assert continuations[token][2] == 1
+    continuation = CallTools.model_validate(tools(("read_source", {"continuation": token})))
+    results, _ = _execute_batch(continuation, toolbox, 2, continuations)
+    assert results[0]["items"] == [following] and results[0]["next_offsets"] == next_offsets
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_agent_retries_timeout_once_with_shared_ledger(toolbox, tmp_path, monkeypatch, recovers):
+    monkeypatch.setattr(gateway, "bailian_connection", lambda: ("http://localhost/model", {}))
+    calls = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        state = json.loads(body["messages"][1]["content"])
+        calls.append(state)
+        if len(calls) == 1 or not recovers:
+            raise httpx.ReadTimeout("provider may have charged")
+        return httpx.Response(200, json={
+            "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer())}}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 2},
+        })
+
+    ledger = tmp_path / "budget.sqlite3"
+    transport = httpx.MockTransport(handler)
+
+    def runner(request, *, budget, validator):
+        return gateway.run_request(request, budget=budget, transport=transport, validator=validator)
+
+    result = investigate(
+        QueryRequest_v1(dataset_id=DATASET, question="冻结说明？"),
+        toolbox, config={"budget": {"ledger_path": ledger}}, output_root=tmp_path / "runs",
+        runner=runner, max_steps=1,
+    )
+    assert len(calls) == 2 and calls[0] == calls[1]
+    trace, = result["investigation_trace"]
+    assert trace["model_attempts"][0]["error"] == "agent_gateway_timeout"
+    assert result["usage"]["new_requests"] == result["usage"]["actual_requests"] == 2
+    bill = BudgetLedger(ledger, None, provider_balance=True).snapshot()
+    assert result["usage"]["charged_upper_cny"] == pytest.approx(bill["charged_upper_cny"])
+    if recovers:
+        assert result["status"] == "empty" and result["error"] is None
+    else:
+        assert result["status"] == "error" and result["error"]["code"] == "agent_gateway_timeout"
 
 
 def test_service_evidence_only_never_touches_gateway_or_expander(monkeypatch, tmp_path):

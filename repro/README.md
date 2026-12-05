@@ -5,8 +5,8 @@
 
 - 原 job：`b61942bf06b742e48860d064dffe6df2`
 - dataset：`dataset:810db3718867788c5acb0fa437cdbf62bc0f99cd8e7435e9261471225f5cd00c`
-- 压缩包 SHA-256：`b361eda156abba3b8af715b0c62cd3263ae76a1903aa8e88dca771c98af512de`
-- 包内 manifest 的来源和文件哈希保持原样；其历史 capture_path 只是出处记录，重建不访问该路径。
+- 压缩包 SHA-256：`9b2c0563a633aef68ea47d8e3bcd62ae76637c8206a6eda655d981e284cbb2ee`
+- 已移除包内 `manifest.json` 中本机 `capture_path`，来源和文件哈希保持原样。
 - 第三方文本保留作者、原 URL 和来源时间；Flask 为 BSD-3-Clause，提交
   `548994ea0c61465574cbfdd636a894a692f54b94` 的原许可证随包附于
   licenses/Flask-LICENSE.txt；采集原型的来源与许可见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
@@ -43,9 +43,9 @@ $env:HISTORYKG_NEO4J_URI = 'bolt://127.0.0.1:17687'
 
 - dataset：`p2_p3_real_014e28d89e1f`，契约 1.4.2。
 - 370 来源、535 实体、591 关系、741 证据；包括 18 Developer、384 Function。
-- 压缩包 SHA-256：`ca29b75815a884f52e57b5692f70ae183f5fd40818041f75e4c7c8ed8c74d132`。
-- 原验收图指纹：`d0c1be456f70acdf354776e2fbee24ee5d6614e94437add2a3e90239a48539dd`。
-- 原 manifest 及其 18 份 JSONL 原样保留；新附交付元数据说明本次归档范围。
+- 压缩包 SHA-256：`a06502e99024f2395edf0b30e8234c70fc788b6d2ce40de06ea1bda822cbfa2b`。
+- 净化前的原验收图指纹：`d0c1be456f70acdf354776e2fbee24ee5d6614e94437add2a3e90239a48539dd`。
+- 已移除包内 `manifest.json` 中本机 `capture_path`，18 份 JSONL 原样保留。附带的交付元数据说明归档范围。
   Flask 原许可证同时附于归档内 `licenses/Flask-LICENSE.txt`。
 
 沿用上面已配置的 Python、PostgreSQL 与 Neo4j，在仓库根目录的 PowerShell 运行：
@@ -63,4 +63,4 @@ $env:P2_TEST_NEO4J_URI = $env:HISTORYKG_NEO4J_URI
 清理该测试数据集。最后一条再导入两次并保留可查询扩展图，检查计数一致与图、检索就绪。
 应使用课程测试数据库，避免对正在演示的同名扩展数据集运行清理测试。
 macOS/Linux 使用 `.venv/bin/python`，相同环境变量以 `export` 设置。
-运行范围与结果见 `evaluation/results/extended_frozen_delivery.json`；Windows 指令尚待本机复核。
+运行范围与结果见 [原仓的扩展数据包验收回执](https://github.com/Charlie-Yong/relore-kg-archaeologist/blob/486448b77e7905c670e049418923d9e51c2cecb2/evaluation/results/extended_frozen_delivery.json)；Windows 指令尚待本机复核。

@@ -136,6 +136,7 @@ class GraphToolbox:
         self.dataset_dir = dataset_dir
         self.dataset_id = manifest["dataset_id"]
         self.repo = manifest["repo"]
+        self.releases_complete = (manifest.get("collection") or {}).get("releases_complete") is True
         self.head = default_branch_sha(dataset_dir, manifest)
         self.ablation_mode = ablation_mode
         self.evidence_pool: list[dict] = []
@@ -1223,7 +1224,10 @@ class GraphToolbox:
                 pages.extend(items)
             return {"items": [*rows, *pages][offset:], "scope": scope, "total": len(releases),
                     "frozen_release_pages": len(self._release_pages),
-                    "complete": bool(self._release_pages)}
+                    "complete": True if self.releases_complete and self._release_pages else None,
+                    "coverage": "已核对从首页到尾页的官方 /releases 冻结分页"
+                    if self.releases_complete and self._release_pages else
+                    "仅覆盖冻结来源池中已采到的 /releases 页面，完整分页未知"}
         if scope == "files":
             if self._file_tree is None:
                 return {

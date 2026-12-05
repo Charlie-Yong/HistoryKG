@@ -9,7 +9,7 @@ from collections import Counter
 from pathlib import Path
 
 from historical import historical
-from run_stage2 import ARMS, HERE, WORKSPACE, file_sha, read, write
+from run_stage2 import ARMS, HERE, LOCAL, file_sha, read, write
 
 SLOW_SECONDS = 15
 GROUPS = "ABCDE"
@@ -153,10 +153,11 @@ def paired(rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--attempt", default="first")
-    parser.add_argument("--local", type=Path, default=WORKSPACE / ".local")
-    parser.add_argument("--out", type=Path, default=WORKSPACE / "实验记录" / "stage2-综合实测与消融")
+    parser.add_argument("--local", type=Path, default=LOCAL)
+    parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     runtime = args.local / "eval-stage2"
+    args.out = args.out or runtime / "reports"
     result = {
         "source_revision": SOURCE_REVISION, "model": "bailian/deepseek-v4.1-flash-1017",
         "settings": {"reasoning_effort": "low", "budget_mode": "provider_balance",

@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from run_stage2 import WORKSPACE, read
+from run_stage2 import LOCAL, read
 
 
 def score(row):
@@ -103,9 +103,8 @@ def diagnose(rows):
 def method(data):
     lines = [
         "", "## 规则与评测方法", "",
-        "- 读取了知识图谱课程个人工作区 AGENTS.md、06-新版图谱Agent/AGENTS.md、"
-        "方案与设计/01-图谱赋能LLM查证架构设计.md、源码/AGENTS.md。"
-        "另核对课程项目说明、两次课堂记录的相关段落及期末改进清单。",
+        "- 当时核对了课程工作区与源码的协作规则、图谱查证架构设计、课程项目说明、"
+        "两次课堂记录的相关段落及期末改进清单。",
         f'- 使用源码提交 {data["source_revision"][:12]}、Neo4j 5.26、隔离 SQLite、'
         "bailian/deepseek-v4.1-flash-1017、低思考档和余额模式。"
         "从生产查询入口计时。准备、导入、评分和落盘另计。同一题内两臂按题序交替先后，所有题串行运行。",
@@ -155,8 +154,8 @@ def point_table(out):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", type=Path, default=WORKSPACE / "实验记录" / "stage2-综合实测与消融")
-    parser.add_argument("--review-summary", type=Path, default=WORKSPACE / ".local/outputs/stage2_summary.md")
+    parser.add_argument("--out", type=Path, default=LOCAL / "eval-stage2/reports")
+    parser.add_argument("--review-summary", type=Path, default=LOCAL / "outputs/stage2_summary.md")
     args = parser.parse_args()
     data = read(args.out / "summary.json")
     anomalies = read(args.out / "失分与延迟诊断.json")

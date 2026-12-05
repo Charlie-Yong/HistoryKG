@@ -20,17 +20,20 @@ from typing import Any
 
 import httpx
 from sqlalchemy import Engine, inspect
+from sqlalchemy.engine import URL
 from sqlalchemy.exc import SQLAlchemyError
 
 from historykg.ingest import index
 from historykg.ingest.github import (
     FULL_HISTORY,
     FULL_MAX_REQUESTS,
+    GRAPHQL_URL,
     CollectionBlocked,
     GitHubClient,
     GitHubError,
     ThreadPayload,
     fetch_thread,
+    graphql_repository,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,12 +91,12 @@ def normalize_repo(value: str, *, require_url: bool = False) -> str:
     return match.group(1).lower()
 
 
-def _engine(database_url: str | None) -> Engine:
+def _engine(database_url: str | URL | None) -> Engine:
     url = database_url or os.getenv("HISTORYKG_DATABASE_URL") or os.getenv("RELORE_DATABASE_URL")
     if not url:
         path = ROOT / ".local" / "collector" / "index.sqlite3"
         path.parent.mkdir(parents=True, exist_ok=True)
-        url = "sqlite:///" + path.as_posix()
+        url = URL.create("sqlite", database=str(path))
     return index.make_engine(url)
 
 
@@ -194,16 +197,34 @@ def _retry_wait(seconds: float) -> None:
 
 
 class _ResumableClient(httpx.Client):
-    """Replay successful frozen GET pages; only uncaptured pages use the network."""
+    """Replay successful GET pages and exact, successful GraphQL queries."""
 
     def __init__(self, *args, captured_responses: list, **kwargs):
         super().__init__(*args, **kwargs)
-        self.captured = {
-            r["url"]: r for r in captured_responses if r["status"] == 200 and "headers" in r
-        }
+        self.captured = {}
+        for row in captured_responses:
+            if row["status"] != 200 or "headers" not in row:
+                continue
+            query = None
+            if row["url"] == GRAPHQL_URL:
+                query = row.get("query")
+                if not query:
+                    continue
+                try:
+                    graphql_repository(json.loads(row["body"]))
+                except (GitHubError, ValueError):
+                    continue
+            self.captured[row["url"], query] = row
 
     def send(self, request, *args, **kwargs):
-        captured = self.captured.get(str(request.url))
+        url = str(request.url)
+        captured = None
+        if request.method == "GET":
+            captured = self.captured.get((url, None))
+        elif request.method == "POST" and url == GRAPHQL_URL:
+            body = json.loads(request.content)
+            if isinstance(body, dict) and set(body) == {"query"} and isinstance(body["query"], str):
+                captured = self.captured.get((url, body["query"]))
         if captured is not None:
             # Bypasses network hooks: a replay is neither a new attempt nor a new capture.
             return httpx.Response(
@@ -484,7 +505,7 @@ def collect_repo(
 def index_threads(
     payloads: list[ThreadPayload],
     *,
-    database_url: str | None = None,
+    database_url: str | URL | None = None,
 ) -> dict[str, Any]:
     """P1/P2 replay seam: index these same frozen thread payloads without any network."""
     engine = None

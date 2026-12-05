@@ -7,10 +7,11 @@ from historykg import collector
 from historykg.graph import load_dataset
 from historykg.graph.store import GraphStore
 
-from run_stage2 import NEO4J, REPOS, STAGE3_NEO4J, WORKSPACE, load_pool, write
+from run_stage2 import LOCAL, NEO4J, REPOS, STAGE3_NEO4J, load_pool, write
 
 
-def prepare(local, stage=2):
+def prepare(local, stage=2, datasets=None):
+    datasets = datasets if datasets is not None else local / "datasets"
     runtime = local / f"eval-stage{stage}"
     db_path = runtime / "collector.sqlite3"
     if db_path.exists():
@@ -24,8 +25,8 @@ def prepare(local, stage=2):
             raise ValueError("Evaluation requires an initially empty Neo4j")
     if collector.initialize_database(db)["status"] != "ok":
         raise ValueError("Could not initialize the evaluation SQLite index")
-    for name, folder in REPOS.items():
-        dataset = local / folder
+    for name in REPOS:
+        dataset = datasets / name
         _, hashes = load_pool(dataset)
         result = load_dataset(dataset, config=config)
         write(runtime / f"import-{name}.json", result)
@@ -36,10 +37,11 @@ def prepare(local, stage=2):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--local", type=Path, default=WORKSPACE / ".local")
+    parser.add_argument("--local", type=Path, default=LOCAL)
+    parser.add_argument("--datasets", type=Path, help="Frozen package root (default: LOCAL/datasets)")
     parser.add_argument("--stage", choices=[2, 3], type=int, default=2)
     args = parser.parse_args()
-    prepare(args.local.resolve(), args.stage)
+    prepare(args.local.resolve(), args.stage, args.datasets.resolve() if args.datasets else None)
 
 
 if __name__ == "__main__":

@@ -170,5 +170,5 @@ source_units 40、evidence 741、entities 535、relations 591、subjects 65；�
 成功，随机测试namespace中的显式4跳QueryResult为status ok、99路径、53 evidence、
 0模型调用（run_id `query-0746f75077e84b6f8759782dd7a76d80`）。
 生产只读dataset仍只有PR→Commit→File，没有Developer/Function。真实Flask #6096
-跨源链、生产缺口及旧合成结果废弃说明见`evaluation/results/cross_source_chain.json`；
+跨源链、生产缺口及旧合成结果废弃说明见 [原仓的 Flask 跨源链回执](https://github.com/Charlie-Yong/relore-kg-archaeologist/blob/486448b77e7905c670e049418923d9e51c2cecb2/evaluation/results/cross_source_chain.json)；
 该文件不把派生验收链冒充生产图记录。

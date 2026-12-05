@@ -43,6 +43,8 @@ jobs:
           ./tools/ci/start_windows_services.ps1
           Invoke-Python -m pip check
           Invoke-Python -m ruff check historykg app tests tools/run_platform_rebuild.py
+          Invoke-Python -m tarfile -e repro/flask_extended.tar.gz .local/frozen
+          $env:P2_REAL_P3_DATASET_DIR = Join-Path $PWD '.local/frozen/flask_extended'
           Invoke-Python -m pytest tests -q --junitxml=.local/windows-validation/tests.xml
           Invoke-Python tools/run_platform_rebuild.py --dataset fixtures/toy_v1 --out .local/windows-validation/toy.json
           Invoke-Python -m tarfile -e repro/flask_frozen.tar.gz .local/frozen

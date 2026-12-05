@@ -347,6 +347,7 @@ def prepare_query(
                 current = read_package(cfg["dataset_dir"])
                 if current["fingerprint"] != package_meta["fingerprint"]:
                     raise ValueError("输入目录与已冻结图库版本不一致")
+                package_meta = {**package_meta, "dataset_dir": current["dataset_dir"]}
             intent, inferred_intent, effective_intent, parsed_hints = _resolve_intents(
                 req.question, full=full, kind=req.kind, query_hints=query_hints
             )
@@ -364,7 +365,8 @@ def prepare_query(
                 if not package_meta.get("retrieval_index"):
                     raise ValueError("数据集缺少冻结讨论索引，请从冻结包重新导入（load）。")
                 scoped_url = verify_index(
-                    cfg.get("database_url"), package_meta["retrieval_index"], req.dataset_id
+                    cfg.get("database_url"), package_meta["retrieval_index"], req.dataset_id,
+                    package_meta["dataset_dir"],
                 )
                 if not has_frozen_sources(scoped_url):
                     use_cypher = False
@@ -377,6 +379,7 @@ def prepare_query(
                 current = read_package(cfg["dataset_dir"])
                 if current["fingerprint"] != package["fingerprint"]:
                     raise ValueError("输入目录与已冻结图库版本不一致")
+                package = {**package, "dataset_dir": current["dataset_dir"]}
             intent, inferred_intent, effective_intent, parsed_hints = _resolve_intents(
                 req.question, full=full, kind=req.kind, query_hints=query_hints
             )
@@ -434,7 +437,8 @@ def prepare_query(
                 if not package.get("retrieval_index"):
                     raise ValueError("数据集缺少冻结讨论索引，请从冻结包重新导入（load）。")
                 scoped_url = verify_index(
-                    cfg.get("database_url"), package["retrieval_index"], req.dataset_id
+                    cfg.get("database_url"), package["retrieval_index"], req.dataset_id,
+                    package["dataset_dir"],
                 )
             retrieved = retrieve(
                 question, package, database_url=scoped_url,
@@ -1073,7 +1077,9 @@ def _agent_query(req, cfg, base, mode):
             raise ValueError("输入目录与已冻结图库版本不一致")
         if not meta.get("retrieval_index"):
             raise ValueError("数据集缺少冻结讨论索引，请从冻结包重新导入（load）。")
-        scoped_url = verify_index(cfg.get("database_url"), meta["retrieval_index"], req.dataset_id)
+        scoped_url = verify_index(
+            cfg.get("database_url"), meta["retrieval_index"], req.dataset_id, dataset_dir,
+        )
         if not has_frozen_sources(scoped_url):
             raise ValueError("数据集缺少冻结原文索引，请从冻结包重新导入（load）。")
         toolbox = GraphToolbox(

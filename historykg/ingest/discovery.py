@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -9,7 +10,7 @@ from urllib.parse import parse_qsl, quote, urlsplit
 
 from historykg import collector
 from historykg.ids import canonical_json, normalize_repo, stable_id
-from historykg.ingest.github import FULL_HISTORY, FULL_MAX_REQUESTS
+from historykg.ingest.github import FULL_HISTORY, FULL_MAX_REQUESTS, GRAPHQL_URL
 from historykg.io import read_json, write_json
 
 PROFILE = {
@@ -67,7 +68,7 @@ def parse_references(text: str, repo: str) -> list[dict]:
 
 
 class SnapshotClient:
-    """Persist every attempt/response and reuse successful GETs after interruption."""
+    """Persist attempts and reuse successful requests after interruption."""
 
     def __init__(
         self, path: Path, *, max_requests=300, initial_requests=0, token=None, transport=None
@@ -106,6 +107,11 @@ class SnapshotClient:
 
     def after(self, response):
         response.read()
+        request = response.request
+        query = (
+            json.loads(request.content)["query"]
+            if request.method == "POST" and str(request.url) == GRAPHQL_URL else None
+        )
         self.state["http_responses"].append(
             dict(
                 url=str(response.request.url),
@@ -118,6 +124,7 @@ class SnapshotClient:
                     for key in ("link", "content-type")
                     if key in response.headers
                 },
+                **({"query": query} if query is not None else {}),
             )
         )
         write_json(self.path, self.state)
@@ -132,8 +139,6 @@ class SnapshotClient:
                 and sorted(parse_qsl(parts.query)) == query
                 and response["status"] == 200
             ):
-                import json
-
                 return json.loads(response["body"])
         return self.client.get_json(endpoint, params=params)
 

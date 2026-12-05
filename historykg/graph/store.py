@@ -139,27 +139,19 @@ class GraphStore:
         package: dict,
         *,
         allow_evolve: bool = False,
+        force: bool = False,
         ev_to_src: dict[str, str] | None = None,
         relation_types: list[str] | None = None,
     ):
         self.ensure_schema()
         dataset = package["manifest"]["dataset_id"]
-        src_map = (
-            ev_to_src
-            if ev_to_src is not None
-            else {e["evidence_id"]: e["source_id"] for e in package["evidence"]}
-        )
-        rel_types = (
-            relation_types
-            if relation_types is not None
-            else sorted({r["type"] for r in package["relations"]})
-        )
 
         def _check_and_prepare(tx):
             old = tx.run(
                 "MERGE (d:HGDataset {dataset_id:$dataset}) "
                 "SET d.dataset_id=$dataset "
-                "RETURN d.fingerprint AS fingerprint",
+                "RETURN d.fingerprint AS fingerprint,d.ready AS ready,"
+                "d.dataset_dir AS dataset_dir,d.retrieval_index AS retrieval_index",
                 dataset=dataset,
             ).single()
             if (
@@ -168,10 +160,23 @@ class GraphStore:
                 and not allow_evolve
             ):
                 raise ValueError("同一dataset_id已冻结为其他内容，请建立新数据版本")
+            if old["ready"] and old["fingerprint"] == package["fingerprint"] and not force:
+                descriptor = package.get("retrieval_index")
+                index = (
+                    canonical_json(descriptor) if descriptor is not None else old["retrieval_index"]
+                )
+                if (old["dataset_dir"], old["retrieval_index"]) != (package["dataset_dir"], index):
+                    tx.run(
+                        "MATCH (d:HGDataset {dataset_id:$dataset}) "
+                        "SET d.dataset_dir=$dataset_dir,d.retrieval_index=$retrieval_index",
+                        dataset=dataset, dataset_dir=package["dataset_dir"], retrieval_index=index,
+                    ).consume()
+                return False
             tx.run(
                 "MATCH (d:HGDataset {dataset_id:$dataset}) SET d.ready=false",
                 dataset=dataset,
             ).consume()
+            return True
 
         def _exec_batches(session, cypher: str, rows: list[dict], *, size: int = 1000, **extra):
             for batch in _chunks(rows, size):
@@ -181,24 +186,36 @@ class GraphStore:
                     ).consume()
                 )
 
-        source_rows = [
-            {
-                "id": r["source_id"],
-                "record": canonical_json(r),
-                "kind": r.get("kind", "sources"),
-                "url": r.get("url"),
-                "occurred_at": r.get("occurred_at"),
-            }
-            for r in package["sources"]
-        ]
-        entity_rows = [_entity_scalars(r, src_map) for r in package["entities"]]
-        evidence_rows = [
-            {"id": r["evidence_id"], "record": canonical_json(r), "kind": "evidence"}
-            for r in package["evidence"]
-        ]
-
         with self.driver.session(database=self.database) as session:
-            session.execute_write(_check_and_prepare)
+            if not session.execute_write(_check_and_prepare):
+                return
+            src_map = (
+                ev_to_src
+                if ev_to_src is not None
+                else {e["evidence_id"]: e["source_id"] for e in package["evidence"]}
+            )
+            rel_types = (
+                relation_types
+                if relation_types is not None
+                else sorted({r["type"] for r in package["relations"]})
+            )
+
+            source_rows = [
+                {
+                    "id": r["source_id"],
+                    "record": canonical_json(r),
+                    "kind": r.get("kind", "sources"),
+                    "url": r.get("url"),
+                    "occurred_at": r.get("occurred_at"),
+                }
+                for r in package["sources"]
+            ]
+            entity_rows = [_entity_scalars(r, src_map) for r in package["entities"]]
+            evidence_rows = [
+                {"id": r["evidence_id"], "record": canonical_json(r), "kind": "evidence"}
+                for r in package["evidence"]
+            ]
+
             _exec_batches(
                 session,
                 "UNWIND $rows AS row MERGE (n:HGRecord:HGSource "

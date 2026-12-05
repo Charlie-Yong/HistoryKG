@@ -1,4 +1,4 @@
-"""Create the final-course candidate from an explicit portable file inventory."""
+"""Create the final-course candidate with python -m tools.package_itsdangerous_course."""
 
 import argparse
 import hashlib
@@ -7,8 +7,9 @@ import subprocess
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from historykg.io import read_json, validate_dataset
-from tools.check_public_privacy import load_roster, scan, scan_zip
+from historykg.io import read_json, read_jsonl, validate_dataset
+from historykg.query.frozen_git import FILENAME, default_branch_sha, git_receipts
+from tools.check_public_privacy import default_roster_path, load_roster, scan, scan_zip
 from tools.package_submission import assert_public_member
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -75,6 +76,42 @@ def _scan_realname_archive(archive_path: Path, roster: list[dict]) -> dict:
     }
 
 
+def _license_text(dataset, manifest, head, receipts):
+    names = ("LICENSE.txt", "LICENSE")
+    source = next(
+        (receipts[head, f"file_snapshot:{name}"] for name in names
+         if (head, f"file_snapshot:{name}") in receipts), None,
+    )
+    if source is None:
+        origins = {f"code:{head}:{name}" for name in names}
+        source = next(
+            (row for row in read_jsonl(dataset / "sources.jsonl")
+             if row["kind"] == "code" and row["origin_key"] in origins), None,
+        )
+    if source is not None:
+        from historykg.contracts import SourceDocument
+
+        SourceDocument.model_validate(source)
+        body = source["text"].encode("utf-8")
+        blob = (source.get("git_metadata") or {}).get("blob_sha")
+        if not body.strip() or (
+            blob and hashlib.sha1(f"blob {len(body)}\0".encode() + body).hexdigest() != blob
+        ):
+            raise ValueError("Frozen license text does not match the recorded Git blob")
+        if (source["dataset_id"], source["repo"]) != (manifest["dataset_id"], manifest["repo"]):
+            raise ValueError("Frozen license does not belong to the course dataset")
+        return body
+    for name in names:
+        result = subprocess.run(
+            ["git", f"--git-dir={dataset / 'p3/history.git'}", "--no-replace-objects",
+             "cat-file", "blob", f"{head}:{name}"],
+            capture_output=True, check=False,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout
+    raise ValueError("Frozen source pool and bare Git history are missing the license")
+
+
 def build(
     dataset,
     out,
@@ -97,7 +134,7 @@ def build(
     if package_status == REALNAME_COURSE and not realname_course:
         realname_course = True
         require_roster = True
-    roster_path = Path(roster_path) if roster_path else ROOT / ".local/member-privacy-roster.json"
+    roster_path = Path(roster_path) if roster_path else default_roster_path(ROOT)
     roster = load_roster(roster_path)
     roster_raw = read_json(roster_path) if roster_path.is_file() else {}
     if require_roster and roster is None:
@@ -173,13 +210,11 @@ def build(
         if not source.resolve().is_relative_to(dataset.resolve()):
             raise ValueError("Frozen file outside dataset")
         public[f"frozen/{member}"] = source
-    from historykg.query.frozen_git import FILENAME, default_branch_sha, git_receipts
-
     receipts_dir = Path(git_evidence_dir) if git_evidence_dir else dataset
     if git_evidence_dir and not (receipts_dir / FILENAME).is_file():
         raise ValueError("指定目录缺少冻结 Git 查证回执")
+    receipts = git_receipts(receipts_dir, dataset_id=manifest["dataset_id"], repo=manifest["repo"])
     if (receipts_dir / FILENAME).is_file():
-        git_receipts(receipts_dir, dataset_id=manifest["dataset_id"], repo=manifest["repo"])
         public[f"frozen/{FILENAME}"] = receipts_dir / FILENAME
         public["source/tools/freeze_git_evidence.py"] = ROOT / "tools/freeze_git_evidence.py"
         public["source/tools/run_relation_ab.py"] = V2_EXPERIMENT / "run_relation_ab.py"
@@ -189,10 +224,7 @@ def build(
     head = default_branch_sha(dataset, manifest)
     if not head:
         raise ValueError("Frozen default branch commit is required for packaging the license")
-    license_text = subprocess.check_output([
-        "git", f"--git-dir={dataset / 'p3/history.git'}", "--no-replace-objects",
-        "cat-file", "blob", f"{head}:LICENSE.txt",
-    ])
+    license_text = _license_text(dataset, manifest, head, receipts)
 
     out.parent.mkdir(parents=True, exist_ok=True)
     temporary = out.with_suffix(".partial")
@@ -254,7 +286,7 @@ def main():
     parser.add_argument("--report-pdf", type=Path)
     parser.add_argument("--deck", type=Path)
     parser.add_argument("--git-evidence-dir", type=Path,
-                        help="Optional location of generated git-evidence.jsonl beside the frozen data")
+                        help="Optional directory for generated git-evidence.jsonl")
     parser.add_argument("--roster", type=Path)
     parser.add_argument(
         "--package-status",

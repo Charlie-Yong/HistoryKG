@@ -29,6 +29,22 @@ def dataset(tmp_path):
     return tmp_path
 
 
+def test_jsonl_keeps_unicode_line_separators_and_evidence_offsets(tmp_path):
+    path = tmp_path / "sources.jsonl"
+    text = "开头\u2028首段\u2029结尾"
+    source = make_source(
+        dataset_id="unicode-test", repo="example/toy", kind="issue_body",
+        url="https://github.com/example/toy/issues/1", origin_key="issue:1",
+        text=text, retrieved_at="2026-01-01T00:00:00Z",
+    )
+    write_jsonl(path, [source, source])
+    assert path.read_bytes().count(b"\n") == 2
+    first, second = read_jsonl(path)
+    assert first == second == source
+    evidence = make_evidence(first, "结尾", start=6)
+    assert (evidence["start"], evidence["end"], evidence["quote"]) == (6, 8, "结尾")
+
+
 def test_fixture_and_same_commit_distinct_tags(dataset):
     assert validate_dataset(dataset)["status"] == "ok"
     entities = read_jsonl(dataset / "p1/entities.jsonl")

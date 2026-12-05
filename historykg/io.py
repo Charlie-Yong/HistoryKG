@@ -63,16 +63,17 @@ def write_jsonl(path: str | Path, records: Any) -> None:
 
 def read_jsonl(path: str | Path, model: type[BaseModel] | None = None) -> list[dict]:
     records = []
-    for line_number, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
-        try:
-            value = json.loads(line)
-            if not isinstance(value, dict):
-                raise ValueError("JSONL记录必须为对象")
-            if model:
-                value = model.model_validate(value).model_dump(mode="json")
-            records.append(value)
-        except (ValueError, ValidationError) as exc:
-            raise ValueError(f"{path}:{line_number}: {exc}") from exc
+    with Path(path).open(encoding="utf-8", newline="\n") as stream:
+        for line_number, line in enumerate(stream, 1):
+            try:
+                value = json.loads(line)
+                if not isinstance(value, dict):
+                    raise ValueError("JSONL记录必须为对象")
+                if model:
+                    value = model.model_validate(value).model_dump(mode="json")
+                records.append(value)
+            except (ValueError, ValidationError) as exc:
+                raise ValueError(f"{path}:{line_number}: {exc}") from exc
     return records
 
 

@@ -135,7 +135,7 @@ def verify_upstream_paths(name, body, sources, user):
 
     reviewed = False
     if name.endswith(".jsonl"):
-        rows = [json.loads(line) for line in body.splitlines() if line]
+        rows = [json.loads(line) for line in body.split("\n") if line]
         for row in rows:
             allowed(row, "text" if name.endswith("/sources.jsonl") else "quote")
         return "\\n".join(json.dumps(row, ensure_ascii=False) for row in rows), reviewed
@@ -151,7 +151,9 @@ def scan_zip(path, roster=None):
         sources = {}
         for name in ("frozen/sources.jsonl", "frozen/p3/sources.jsonl"):
             if name in archive.namelist():
-                for line in archive.read(name).splitlines():
+                for line in archive.read(name).split(b"\n"):
+                    if not line:
+                        continue
                     row = json.loads(line)
                     sources[row["source_id"]] = row
         return scan(((i.filename, archive.read(i)) for i in archive.infolist()),
@@ -171,6 +173,11 @@ def load_roster(path):
     return members
 
 
+def default_roster_path(root=Path(".")):
+    current = root / "../local/member-privacy-roster.json"
+    return current if current.is_file() else root / ".local/member-privacy-roster.json"
+
+
 def git_members(staged):
     command = (
         ["git", "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"]
@@ -188,10 +195,10 @@ def main():
     group.add_argument("--staged", action="store_true")
     group.add_argument("--tracked", action="store_true")
     group.add_argument("--zip", type=Path)
-    parser.add_argument("--roster", type=Path, default=Path(".local/member-privacy-roster.json"))
+    parser.add_argument("--roster", type=Path)
     parser.add_argument("--require-roster", action="store_true")
     args = parser.parse_args()
-    roster = load_roster(args.roster)
+    roster = load_roster(args.roster or default_roster_path())
     if roster is None:
         print("成员信息未核验（未加载私有名单）")
     if args.zip:

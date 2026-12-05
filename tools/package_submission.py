@@ -1,4 +1,4 @@
-"""Package the legacy frozen production dataset and provide archive path validation."""
+"""旧版 Flask 打包器，提供冻结复现包和通用归档路径校验。"""
 
 from __future__ import annotations
 
@@ -210,7 +210,7 @@ def main(argv=None):
                 raise ValueError("冻结文件必须位于生产数据目录")
             put("frozen/" + name, path.read_bytes())
         instructions = (
-            "# 课程复现包\n\n"
+            "# 旧版 Flask 课程复现包\n\n"
             "source/ 是准确提交的源码与锁定依赖；frozen/ 是冻结生产来源、图与模型运行记录。\n"
             "包内不含密钥、个人运行配置、完整clone或P6私有测试。\n\n"
             "PACKAGE.json 的 package_status 区分 stage_candidate、final_candidate 与 final；\n"
@@ -226,11 +226,12 @@ def main(argv=None):
             "   原始模型日志用于审计，不会自动再次调用。\n"
             "   Developer/Function四跳的独立扩展数据包在source/repro/flask_extended.tar.gz；\n"
             "   解压、双次导入和四跳验证步骤见source/repro/README.md，不与原生产图统计混用。\n"
-            "2. 实验重算：只使用source/evaluation/results中P6已公开的汇总与统计入口；\n"
+            "2. 实验重算参照 [公开评测索引](source/docs/evaluation.md) 中的历史汇总。\n"
             "   未发布的私有参考不在本包；留空的互评字段不能替代课程要求的正式互评。\n"
             "3. 外部模型重跑：配置自己的账号、密钥、数据库和批准预算，按source/README.md\n"
             "   从URL另建作业；模型服务变化时不保证逐字复现。\n\n"
-            "报告在source/output/pdf，演示和PPT按source/deliveries/P5说明。\n"
+            "旧版 Flask 报告与 PPT 存在 [历史材料目录](source/repro/legacy-package/)。\n"
+            "指定报告或 PPT 时，在 PACKAGE.json 的 report_pdf 或 final_ppt 中查对应路径。\n"
             "SHA256SUMS.json逐文件校验本包；第三方许可见source/THIRD_PARTY_NOTICES.md。\n"
         )
         put("REPRODUCE.md", instructions.encode())

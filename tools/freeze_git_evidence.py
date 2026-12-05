@@ -101,8 +101,10 @@ def build(dataset: Path, git_dir: Path, output: Path) -> dict:
         included = [tag for tag, _, _, _, found in states if found]
         earliest_index = next((i for i, row in enumerate(states) if row[-1]), None)
         prior = states[earliest_index - 1][0] if earliest_index else None
-        summary = (f"最早正式版：{included[0]}" if included else
-                   "冻结正式版全部不包含该合并提交" if states else "冻结 GitHub Releases 无正式版记录")
+        summary = (
+            f"最早正式版：{included[0]}" if included else
+            "冻结正式版全部不包含该合并提交" if states else "冻结 GitHub Releases 无正式版记录"
+        )
         lines = [
             f"官方 PR {', '.join(f'#{n}' for n in sorted(numbers))} 的合并提交：{sha}",
             f"核对冻结的 {len(states)} 个 GitHub 正式版（draft=false, prerelease=false），"
@@ -119,7 +121,8 @@ def build(dataset: Path, git_dir: Path, output: Path) -> dict:
         lines.extend(["", "其他冻结 GitHub 预发布及仓库历史标签（按端点提交时间排序）",
                       *(f"{row['tag_name']} · {row['tag_kind']} · {row['committed_at']} · "
                         f"{row['tip']} · {row['commit_count']} 个提交 · "
-                        f"{'包含' if row['contains'] else '不包含'} {sha}" for row in other_checks)])
+                        f"{'包含' if row['contains'] else '不包含'} {sha}"
+                        for row in other_checks)])
         records.append(source(
             sha, "release_membership", "\n".join(lines) + "\n", f"{base_url}/releases",
             {"tags": [row[0] for row in states], "returncode": 0,
@@ -142,7 +145,9 @@ def build(dataset: Path, git_dir: Path, output: Path) -> dict:
             omitted.append({"commit_sha": sha, "reason": "no_first_parent"})
             continue
         parent = parents[0]
-        name_command = ["diff", "--no-ext-diff", "--no-textconv", "--name-status", parent, sha, "--"]
+        name_command = [
+            "diff", "--no-ext-diff", "--no-textconv", "--name-status", parent, sha, "--",
+        ]
         name_status = git(*name_command).decode("utf-8")
         header = f"变更文件清单（git diff --name-status）\n{name_status}\n"
         command = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=2",

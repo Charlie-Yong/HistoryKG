@@ -1,7 +1,9 @@
 """No paid calls: exercise billing concurrency, failure traces and private isolation."""
 
 import concurrent.futures
+import datetime as dt
 import json
+from email.utils import format_datetime
 from pathlib import Path
 
 import httpx
@@ -11,6 +13,7 @@ from pydantic import ValidationError
 from historykg.llm import BudgetLedger, answer_question, prepare_request, run_request
 from historykg.llm.answer import AnswerOutput, render_context
 from historykg.llm.budget import BudgetBlocked
+from historykg.llm.gateway import save_json
 
 
 def reserve_worker(path, index):
@@ -111,6 +114,72 @@ def test_budget_blocks_before_network_and_timeout_keeps_bound(tmp_path, monkeypa
         prepared(tmp_path / "other"), budget=small, transport=httpx.MockTransport(broken)
     )
     assert denied["status"] == "blocked" and len(calls) == 1
+
+
+@pytest.mark.parametrize("failure", ["ReadTimeout", "ConnectError", 429, 501])
+def test_transient_gateway_failure_reopens_legacy_cache_and_preserves_bill(
+    tmp_path, monkeypatch, failure,
+):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "x")
+    req = prepared(tmp_path, config={"max_retries": 0})
+
+    def broken(_):
+        if isinstance(failure, int):
+            return httpx.Response(failure)
+        raise getattr(httpx, failure)("unknown outcome")
+
+    first = run_request(req, budget=budget(tmp_path), transport=httpx.MockTransport(broken))
+    assert first["status"] == "failed"
+    old = first["attempts"][0]
+    old.pop("transient", None)
+    directory = Path(req["output_directory"])
+    save_json(directory / "result.json", first)
+    save_json(directory / "attempts/0/record.json", old)
+
+    transport = httpx.MockTransport(lambda _: response({"ok": True}))
+    second = run_request(req, budget=budget(tmp_path), transport=transport)
+    assert second["status"] == "ok" and not second["cache_hit"] and second["new_requests"] == 1
+    assert second["attempts"][0] == old
+    assert [a["attempt_id"].rsplit(":", 1)[-1] for a in second["attempts"]] == ["0", "1"]
+    assert second["budget"]["states"]["uncertain"]["charged_micro_cny"] == old["charged_micro_cny"]
+    assert run_request(req, budget=budget(tmp_path), transport=transport)["cache_hit"]
+
+
+def test_gateway_retry_after_http_date_delays_next_attempt(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "x")
+    monkeypatch.setattr("historykg.llm.gateway.time.time", lambda: 1_800_000_000)
+    waits = []
+    monkeypatch.setattr("historykg.llm.gateway.time.sleep", waits.append)
+    date = dt.datetime.fromtimestamp(1_800_000_004, dt.UTC)
+    replies = iter([
+        httpx.Response(429, headers={"Retry-After": format_datetime(date, usegmt=True)}),
+        response({"ok": True}),
+    ])
+    result = run_request(
+        prepared(tmp_path), budget=budget(tmp_path),
+        transport=httpx.MockTransport(lambda _: next(replies)),
+    )
+    assert result["status"] == "ok"
+    assert waits == [4]
+
+
+@pytest.mark.parametrize(("body", "code"), [
+    ([], "invalid_response_object"),
+    ({"usage": []}, "invalid_response_usage"),
+    ({"choices": {}}, "invalid_response_choices"),
+    ({"choices": []}, "invalid_response_choices"),
+    ({"choices": [False]}, "invalid_response_choices"),
+    ({"choices": [{"message": []}]}, "invalid_response_message"),
+])
+def test_gateway_bills_malformed_2xx_without_raising(tmp_path, monkeypatch, body, code):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "x")
+    req = prepared(tmp_path, config={"max_retries": 0})
+    transport = httpx.MockTransport(lambda _: httpx.Response(201, json=body))
+    result = run_request(req, budget=budget(tmp_path), transport=transport)
+    assert result["status"] == "failed"
+    assert result["attempts"][0]["error"] == code
+    assert result["budget"]["states"]["uncertain"]["charged_micro_cny"] > 0
+    assert run_request(req, budget=budget(tmp_path), transport=transport)["cache_hit"]
 
 
 def test_missing_key_and_401_do_not_trigger_retry(tmp_path, monkeypatch):

@@ -39,5 +39,5 @@ jobs:
         run: python -m pip install -r requirements.txt
       - name: Check project collector
         run: |
-          python -m ruff check historykg tests tools/run_collector_smoke.py
+          python -m ruff check historykg tests tools
           python -m pytest tests -q

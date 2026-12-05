@@ -7,7 +7,8 @@ from test_graph_query import loaded
 
 from historykg.contracts import SourceDocument
 from historykg.graph.store import GraphStore
-from historykg.io import make_source, write_jsonl
+from historykg.ingest.capture import map_capture
+from historykg.io import make_source, read_json, read_jsonl, write_json, write_jsonl
 from historykg.query.agent_tools import GraphToolbox
 from historykg.query.frozen_git import FILENAME
 from historykg.query.frozen_index import _populate_source_index, verify_index
@@ -275,6 +276,7 @@ def test_inventory_can_disprove_false_premise_with_full_frozen_tree(toolbox):
     assert matching["match_count"] == 1 and {"path": "src/clock.py"} in matching["items"]
     releases = toolbox.list_project_inventory("releases")
     assert releases["total"] == 4
+    assert releases["complete"] is None and "未知" in releases["coverage"]
     assert any(row.get("draft") for row in releases["items"])
     assert any(row.get("passage", {}).get("quote", "").startswith("[") for row in releases["items"])
     assert [
@@ -283,6 +285,35 @@ def test_inventory_can_disprove_false_premise_with_full_frozen_tree(toolbox):
     ] == ["2.0rc1", "1.1", "1.0", "2.0"]
     decisions = toolbox.list_project_inventory("decisions", "accepted")
     assert [row["entity_id"] for row in decisions["items"]] == ["decision"]
+
+
+@pytest.mark.parametrize("capture_kind", ["first_only", "tail_only", "legacy", "both"])
+def test_release_inventory_requires_captured_first_through_tail_pages(tmp_path, capture_kind):
+    endpoint = f"https://api.github.com/repos/{REPO}/releases"
+    tail_url = f"{endpoint}?per_page=100&page=2"
+    first = {
+        "url": f"{endpoint}?per_page=100", "status": 200,
+        "headers": {"link": f'<{tail_url}>; rel="next"'},
+        "body": json.dumps([{"tag_name": "2.0"}]),
+    }
+    tail = {
+        "url": tail_url, "status": 200, "headers": {},
+        "body": json.dumps([{"tag_name": "1.0"}]),
+    }
+    captured = {
+        "first_only": [first], "tail_only": [tail], "both": [first, tail],
+        "legacy": [{key: val for key, val in first.items() if key != "headers"}],
+    }[capture_kind]
+    path = tmp_path / "capture.json"
+    write_json(path, {"repo": REPO, "retrieved_at": STAMP, "http_responses": captured})
+    root = tmp_path / "dataset"
+    map_capture(path, dataset_dir=root, dataset_id=DATASET)
+    scoped = f"sqlite:///{tmp_path / 'frozen.sqlite3'}"
+    _populate_source_index(scoped, read_jsonl(root / "sources.jsonl"))
+    toolbox = GraphToolbox({}, scoped, root, manifest=read_json(root / "manifest.json"))
+    result = toolbox.list_project_inventory("releases")
+    assert result["total"] == len(captured)
+    assert result["complete"] is (True if capture_kind == "both" else None)
 
 
 def test_release_inspection_caps_ancestry_without_hiding_direct_links(toolbox):
