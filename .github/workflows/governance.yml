@@ -1,0 +1,55 @@
+name: Governance & Privacy
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  governance:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.11'
+      - name: Install check dependencies
+        run: python -m pip install pypdf ruff
+      - name: Scan tracked files for private data
+        run: python tools/check_public_privacy.py --tracked
+      - name: Reject machine-local paths in Markdown
+        run: |
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          from subprocess import check_output
+
+          pattern = re.compile(rb"/Users/|C:\\+Users\\+", re.IGNORECASE)
+          files = check_output(["git", "ls-files", "-z"]).decode().split("\0")
+          for name in files:
+              if name.lower().endswith(".md") and pattern.search(Path(name).read_bytes()):
+                  raise SystemExit(f"Machine-local path in {name}")
+          PY
+      - name: Reject capture paths in repro manifests
+        run: |
+          python - <<'PY'
+          import json
+          import tarfile
+          from pathlib import PurePosixPath
+
+          for variant in ("frozen", "extended"):
+              path = f"repro/flask_{variant}.tar.gz"
+              with tarfile.open(path, "r:gz") as archive:
+                  manifests = [m for m in archive if m.isfile() and PurePosixPath(m.name).name == "manifest.json"]
+                  if len(manifests) != 1:
+                      raise SystemExit(f"Expected one manifest.json in {path}")
+                  with archive.extractfile(manifests[0]) as stream:
+                      manifest = json.load(stream)
+                  if '"capture_path"' in json.dumps(manifest):
+                      raise SystemExit(f"capture_path in {path}")
+          PY

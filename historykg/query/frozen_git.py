@@ -97,7 +97,9 @@ def other_tag_checks(source: dict, sha: str) -> list[dict]:
         for line in section.splitlines()[1:]:
             tag, kind, committed, tip, count, verdict = line.rsplit(" · ", 5)
             count_match = re.fullmatch(r"(\d+) 个提交", count)
-            if (not tag or kind not in {"预发布(prerelease=true)", "普通Git标签(无GitHub Release对象)"}
+            if (not tag or kind not in {
+                "预发布(prerelease=true)", "普通Git标签(无GitHub Release对象)"
+            }
                     or not SHA.fullmatch(tip) or not count_match
                     or verdict not in {f"包含 {sha}", f"不包含 {sha}"}):
                 raise ValueError("便携 Git 历史标签逐项回执无效")

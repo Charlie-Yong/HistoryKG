@@ -487,7 +487,8 @@ class GraphStore:
             "RETURN [n IN nodes(p)|n.id] AS entity_ids, "
             "[r IN relationships(p)|r.id] AS relation_ids "
             "ORDER BY CASE WHEN all(r IN relationships(p) WHERE type(r) IN "
-            "['Closes','ClaimsToClose','MergedAs','Touches','ReachableIn','HasRelease','MentionsPR','ABOUT']) "
+            "['Closes','ClaimsToClose','MergedAs','Touches','ReachableIn','HasRelease',"
+            "'MentionsPR','ABOUT']) "
             "THEN 0 ELSE 1 END, length(p), relation_ids, entity_ids SKIP $offset LIMIT $limit",
             dataset=dataset, seed=seed, offset=offset, limit=limit, edge_types=list(edge_types),
         )
@@ -506,11 +507,13 @@ class GraphStore:
         rows = self.run(
             "UNWIND $ids AS id MATCH (s:HGEntity {dataset_id:$dataset,id:id}) "
             "CALL (s) { "
-            "  OPTIONAL MATCH (s)-[r:Closes|ClaimsToClose|ABOUT]-(n:HGEntity {dataset_id:$dataset}) "
+            "  OPTIONAL MATCH (s)-[r:Closes|ClaimsToClose|ABOUT]-"
+            "(n:HGEntity {dataset_id:$dataset}) "
             "  WHERE r.dataset_id=$dataset "
             "  WITH n, collect(DISTINCT type(r)) AS kinds ORDER BY n.kind='Decision', n.id "
             "  RETURN count(CASE WHEN n.kind='Decision' THEN 1 END) AS decision_count, "
-            "    collect(CASE WHEN n IS NOT NULL THEN {record:n.record,types:kinds} END)[..8] AS links "
+            "    collect(CASE WHEN n IS NOT NULL THEN {record:n.record,types:kinds} END)"
+            "[..8] AS links "
             "} "
             "CALL (s) { "
             "  OPTIONAL MATCH (s)-[m:MergedAs]->(c:HGEntity {dataset_id:$dataset}) "

@@ -2,13 +2,17 @@ import json
 from contextlib import nullcontext
 
 import pytest
+import test_agent_tools
+from test_agent_tools import DATASET, make_toolbox
 
 from historykg.contracts import QueryRequest_v1
 from historykg.llm import gateway
 from historykg.query import service
 from historykg.query.agent import MAX_TOOL_CHARACTERS, investigate
 
-from test_agent_tools import DATASET, frozen_agent_data, make_toolbox, toolbox
+# Register the shared fixtures in this module.
+frozen_agent_data = test_agent_tools.frozen_agent_data
+toolbox = test_agent_tools.toolbox
 
 
 def tools(*calls, thought="查证"):
@@ -17,9 +21,13 @@ def tools(*calls, thought="查证"):
 
 
 def answer(*passages, gaps=None):
-    return {"action": "final_answer", "thought_summary": "整理证据",
-            "claims": [{"text": "冻结补丁写入新值。", "passages": list(passages)}] if passages else [],
-            "gaps": gaps or []}
+    return {
+        "action": "final_answer", "thought_summary": "整理证据",
+        "claims": (
+            [{"text": "冻结补丁写入新值。", "passages": list(passages)}] if passages else []
+        ),
+        "gaps": gaps or [],
+    }
 
 
 def payload(request):
@@ -39,8 +47,10 @@ def run(toolbox, tmp_path, script, max_steps=6):
         return {"status": "ok", "parsed": parsed, "run_id": request["run_id"],
                 "new_requests": 1, "usage": {"prompt_tokens": 5, "completion_tokens": 2}}
 
-    result = investigate(QueryRequest_v1(dataset_id=DATASET, question="时区改动是什么？"),
-                         toolbox, config={}, output_root=tmp_path, runner=runner, max_steps=max_steps)
+    result = investigate(
+        QueryRequest_v1(dataset_id=DATASET, question="时区改动是什么？"),
+        toolbox, config={}, output_root=tmp_path, runner=runner, max_steps=max_steps,
+    )
     return result, model_inputs
 
 

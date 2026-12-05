@@ -1076,12 +1076,16 @@ def _agent_query(req, cfg, base, mode):
         scoped_url = verify_index(cfg.get("database_url"), meta["retrieval_index"], req.dataset_id)
         if not has_frozen_sources(scoped_url):
             raise ValueError("数据集缺少冻结原文索引，请从冻结包重新导入（load）。")
-        toolbox = GraphToolbox(graph, scoped_url, dataset_dir, manifest=manifest, ablation_mode=mode)
+        toolbox = GraphToolbox(
+            graph, scoped_url, dataset_dir, manifest=manifest, ablation_mode=mode
+        )
         agent_cfg = cfg.get("agent") or {}
         output_root = (cfg.get("answer_output_root") or agent_cfg.get("output_root")
                        or (cfg.get("answer") or {}).get("output_root") or dataset_dir / "llm")
-        result = investigate(req, toolbox, config=cfg, output_root=output_root,
-                             max_steps=agent_cfg.get("max_steps", 6), runner=cfg.get("agent_runner"))
+        result = investigate(
+            req, toolbox, config=cfg, output_root=output_root,
+            max_steps=agent_cfg.get("max_steps", 6), runner=cfg.get("agent_runner"),
+        )
     run_id = "query-" + uuid.uuid4().hex
     output = Path(cfg.get("query_output_root") or dataset_dir / "exports" / "queries") / run_id
     base.update(result, run_id=run_id, timeline=[], timeline_entities=[],
@@ -1111,7 +1115,9 @@ def query(request, *, config: dict | None = None) -> QueryResult_v1:
             return QueryResult_v1(**base)
         answer_mode = req.filters.get("answer_mode") or cfg.get("answer_mode")
         # Explicit legacy A/B runs and injected single-turn answerers keep their existing path.
-        if answer_mode is None and not any(key in cfg for key in ("system", "answerer", "query_expander")):
+        if answer_mode is None and not any(
+            key in cfg for key in ("system", "answerer", "query_expander")
+        ):
             answer_mode = "kg_agent"
         if answer_mode in {"kg_agent", "text_agent"}:
             mode = ("text_agent" if answer_mode == "text_agent" else

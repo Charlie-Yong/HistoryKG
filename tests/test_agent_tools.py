@@ -2,6 +2,8 @@ import json
 import re
 
 import pytest
+import test_graph_query
+from test_graph_query import loaded
 
 from historykg.contracts import SourceDocument
 from historykg.graph.store import GraphStore
@@ -10,8 +12,9 @@ from historykg.query.agent_tools import GraphToolbox
 from historykg.query.frozen_git import FILENAME
 from historykg.query.frozen_index import _populate_source_index, verify_index
 
-from test_graph_query import graph_config, loaded, sample  # shared isolated integration fixtures
-
+# Register the shared fixtures in this module.
+graph_config = test_graph_query.graph_config
+sample = test_graph_query.sample
 
 REPO = "example/workbench"
 DATASET = "dataset:agent-test"
@@ -66,8 +69,9 @@ def frozen_agent_data(tmp_path):
         {"id": "file", "type": "File", "properties": {"path": "src/clock.py", "commit_sha": HEAD}},
         {"id": "function", "type": "Function", "properties": {"name": "utc",
                                                                "qualified_name": "Clock.utc"}},
-        {"id": "decision", "type": "Decision", "properties": {"statement": "Normalize timestamp",
-                                                              "status": "accepted", "action": "adopt"}},
+        {"id": "decision", "type": "Decision", "properties": {
+            "statement": "Normalize timestamp", "status": "accepted", "action": "adopt",
+        }},
     ])
     for kind, suffix, text, date in [
         ("review_comment", "discussion_r8", "尾评😀é，说明 UTC 的取舍。", "2026-11-05"),
@@ -89,7 +93,9 @@ def frozen_agent_data(tmp_path):
     entities.extend([
         {"id": "release", "type": "Release", "properties": {"tag": "1.1"}},
         {"id": "project", "type": "Project", "properties": {}},
-        {"id": "old_file", "type": "File", "properties": {"path": "src/clock.py", "commit_sha": COMMIT}},
+        {"id": "old_file", "type": "File", "properties": {
+            "path": "src/clock.py", "commit_sha": COMMIT,
+        }},
     ])
     code = source("code", f"code:{HEAD}:src/clock.py", "表计 = 1\n\ndef utc():\n    pass\n")
     cmd = ["git", "ls-tree", "-r", "--name-only", "-z", HEAD]
@@ -115,8 +121,10 @@ def frozen_agent_data(tmp_path):
         ("ABOUT", "decision", "pr7"), ("HasRelease", "project", "release"),
         ("MentionsPR", "release", "pr7"),
     ]:
-        relations.append({"id": edge, "type": edge, "from_id": left, "to_id": right,
-                          "evidence_ids": {"Defines": ["line"], "Closes": ["official"]}.get(edge, [])})
+        relations.append({
+            "id": edge, "type": edge, "from_id": left, "to_id": right,
+            "evidence_ids": {"Defines": ["line"], "Closes": ["official"]}.get(edge, []),
+        })
     for i in range(14):
         identity = f"old_commit{i}"
         entities.append({"id": identity, "type": "Commit", "properties": {"sha": f"{i:040x}"}})
@@ -139,7 +147,10 @@ def frozen_agent_data(tmp_path):
          f"\n\n其他冻结 GitHub 预发布及仓库历史标签（按端点提交时间排序）\n"
          f"2.0rc1 · 预发布(prerelease=true) · {STAMP} · {HEAD} · 2 个提交 · 包含 {COMMIT}\n",
          {"releases": checks, "other_tags": [other_tag]}),
-        ("first_parent_patch", header + patch, {"first_parent": HEAD, "name_status_end": len(header)}),
+        (
+            "first_parent_patch", header + patch,
+            {"first_parent": HEAD, "name_status_end": len(header)},
+        ),
     ]:
         receipts.append(make("git_output", check, body, trust_tier="authoritative",
                              git_metadata={"commit_sha": COMMIT, "check": check, **metadata}))
@@ -174,7 +185,10 @@ def test_search_prioritizes_empty_title_and_matches_symbol_and_short_fts(toolbox
     assert rows[0]["graph_summary"]["changed_file_count"] == 1
     assert any(link["ref"] == "Issue#4" for link in rows[0]["graph_summary"]["links"])
     assert toolbox.search_graph(["PR#7"], limit=3)["items"][1]["linked_from"][0]["ref"] == "PR#7"
-    assert toolbox.search_graph(["Clock.utc"], kinds=["Function"])["items"][0]["ref"] == "Function:Clock.utc"
+    assert (
+        toolbox.search_graph(["Clock.utc"], kinds=["Function"])["items"][0]["ref"]
+        == "Function:Clock.utc"
+    )
     assert toolbox.search_graph(["timestamp"], kinds=["Decision"])["items"][0]["action"] == "adopt"
     # A two-character term comes from the separate short-token SQLite index.
     assert toolbox.search_graph(["尾评"])["items"][0]["ref"] == "PR#7"
@@ -187,7 +201,9 @@ def test_inspect_compares_related_official_states_and_preserves_path_types(toolb
     assert any(row.get("ref") == "PR#8" and not row["merged"]
                and row["reasons"] == ["shared_issue", "similar_title"] for row in rows)
     assert any(row.get("ref") == "PR#7" and row.get("merged") is True for row in rows)
-    assert any(row.get("ref") == "Issue#4" and row["properties"]["state"] == "closed" for row in rows)
+    assert any(
+        row.get("ref") == "Issue#4" and row["properties"]["state"] == "closed" for row in rows
+    )
     assert any(row.get("nodes") == ["PR#7", f"Commit:{COMMIT}", "File:src/clock.py"]
                for row in rows)
     labels = {edge["type"]: edge["evidence_level"] for row in rows for edge in row.get("edges", [])}
@@ -210,7 +226,9 @@ def test_read_pages_entire_thread_and_exact_release_and_file(toolbox):
     assert not tail["next_offsets"]
     remaining = "".join(row["passage"]["quote"] for row in tail["items"] if "passage" in row)
     assert "评审建议尾评😀é，说明 UTC 的取舍。" in remaining
-    result = toolbox.read_source(["Release:1.1", "File:pyproject.toml", f"File:src/clock.py@{HEAD[:9]}"])
+    result = toolbox.read_source(
+        ["Release:1.1", "File:pyproject.toml", f"File:src/clock.py@{HEAD[:9]}"]
+    )
     release = json.loads(result["items"][0]["passage"]["quote"])
     assert release["body"] == "新功能😀\n完整公告" and release["created_at"]
     both_files = [row["passage"] for row in result["items"][1:]]
@@ -224,12 +242,18 @@ def test_read_pages_entire_thread_and_exact_release_and_file(toolbox):
 
 
 def test_git_evidence_preserves_release_boundary_and_blocks_unmerged_sha(toolbox):
-    result = toolbox.check_git_evidence(["PR#7", "PR#8", f"Commit:{COMMIT[:8]}"], max_patch_chars=24)
+    result = toolbox.check_git_evidence(
+        ["PR#7", "PR#8", f"Commit:{COMMIT[:8]}"], max_patch_chars=24
+    )
     items = result["items"]
-    summary = next(row for row in items if row.get("target") == "PR#7" and "earliest_formal_release" in row)
+    summary = next(
+        row for row in items if row.get("target") == "PR#7" and "earliest_formal_release" in row
+    )
     assert summary["earliest_formal_release"] == "1.1"
     assert summary["previous_excluding_release"] == "1.0"
-    assert {row["release_check"]["tag_name"] for row in items if "release_check" in row} == {"1.0", "1.1"}
+    assert {
+        row["release_check"]["tag_name"] for row in items if "release_check" in row
+    } == {"1.0", "1.1"}
     assert any(row.get("other_tag_check", {}).get("tag_name") == "2.0rc1" for row in items)
     header = next(row["passage"] for row in items
                   if row.get("passage", {}).get("evidence_role") == "first_parent_name_status")
@@ -253,8 +277,10 @@ def test_inventory_can_disprove_false_premise_with_full_frozen_tree(toolbox):
     assert releases["total"] == 4
     assert any(row.get("draft") for row in releases["items"])
     assert any(row.get("passage", {}).get("quote", "").startswith("[") for row in releases["items"])
-    assert [json.loads("{" + r["passages"][0]["quote"] + "}")["tag_name"]
-            for r in releases["items"] if r.get("kind") == "release"] == ["2.0rc1", "1.1", "1.0", "2.0"]
+    assert [
+        json.loads("{" + r["passages"][0]["quote"] + "}")["tag_name"]
+        for r in releases["items"] if r.get("kind") == "release"
+    ] == ["2.0rc1", "1.1", "1.0", "2.0"]
     decisions = toolbox.list_project_inventory("decisions", "accepted")
     assert [row["entity_id"] for row in decisions["items"]] == ["decision"]
 
@@ -277,7 +303,9 @@ def test_thread_cross_resolution_and_frozen_discussion_counts(frozen_agent_data,
     assert {f for p in pr["passages"] if p["evidence_role"] == "official_pr_status"
             for f in p["fields"]} >= {"state", "merged", "merged_at", "merge_commit_sha"}
     assert any(row.get("resolved_ref") == "Issue#4" for row in read)
-    assert any(row.get("resolved_ref") == "PR#7" for row in box.check_git_evidence(["Issue#7"])["items"])
+    assert any(
+        row.get("resolved_ref") == "PR#7" for row in box.check_git_evidence(["Issue#7"])["items"]
+    )
     if mode == "kg_agent":
         rows = box.inspect_graph_entity(["Issue#7", "File:src/clock.py"])["items"]
         file_row = next(r for r in rows if r.get("resolved_ref", "").startswith("File:"))

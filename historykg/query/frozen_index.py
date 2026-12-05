@@ -368,7 +368,7 @@ def lexical_candidate_sources(
             ]
         hit_counts: Counter[str] = Counter()
         for term in sorted(terms):
-            def add_matches(matches):
+            def add_matches(matches, term=term):
                 weight = 1
                 if term_weights is not None:
                     weight = term_weights[term] = 1 + math.log((total + 1) / (len(matches) + 1))
