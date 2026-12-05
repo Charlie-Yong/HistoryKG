@@ -338,3 +338,56 @@ def test_gateway_failure_with_null_http_status_sets_default_error(toolbox, tmp_p
         toolbox, config={}, output_root=tmp_path, runner=failed, max_steps=1,
     )
     assert result["error"]["code"] == "agent_gateway_failed"
+
+
+def test_agent_aggregate_propagates_graph_subgraph_and_trace_counts(toolbox, tmp_path):
+    toolbox.graph["relations"].append({
+        "id": "reachable_sha", "type": "ReachableIn", "from_id": "sha", "to_id": "release",
+        "evidence_ids": [],
+    })
+
+    def cite_release(state):
+        item = state["history"][-1]["results"][0]["items"][0]
+        return answer(item["passages"][0]["passage_id"])
+
+    result, _ = run(toolbox, tmp_path, iter([
+        lambda _: tools(
+            ("inspect_graph_entity", {"entity_refs": ["Release:1.1"], "view": "aggregate"})
+        ),
+        cite_release,
+    ]))
+    assert result["status"] == "ok"
+    assert result["paths"] == []
+    assert result["graph_subgraph"]["nodes"] and result["graph_subgraph"]["edges"]
+    assert result["investigation_trace"][0]["paths"] > 0
+    assert result["investigation_trace"][0]["entities"] > 0
+
+
+def test_explore_graph_runs_offline_without_llm_gateway(frozen_agent_data, monkeypatch):
+    graph, scoped, directory, manifest = frozen_agent_data
+    meta = {"manifest": manifest, "dataset_dir": directory, "retrieval_index": {"ready": True}}
+
+    class Graph:
+        def dataset_meta(self, _dataset):
+            return None
+
+        def snapshot(self, _dataset):
+            return {**graph, **meta}
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("离线图谱浏览触发了模型调用")
+
+    monkeypatch.setattr(service, "GraphStore", lambda _: nullcontext(Graph()))
+    monkeypatch.setattr(service, "verify_index", lambda *_args: scoped)
+    monkeypatch.setattr(gateway, "run_request", forbidden)
+
+    overview = service.explore_graph(DATASET, scope="overview")
+    assert overview["mode"] == "overview" and overview["entity_counts"]["PullRequest"] == 3
+    assert overview["official_releases"] == ["1.1", "1.0"]
+
+    agg = service.explore_graph(DATASET, entity_ref="File:src/clock.py")
+    assert agg["mode"] == "aggregate" and agg["item"]["defined_functions"][0]["name"] == "utc"
+    assert agg["evidence"]
+
+    inv = service.explore_graph(DATASET, scope="decisions", pattern="accepted")
+    assert inv["mode"] == "inventory" and inv["result"]["items"][0]["linked_refs"] == ["PR#7"]
