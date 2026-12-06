@@ -4,23 +4,20 @@ HistoryKG 是复旦《知识图谱概念与技术》2026 秋第九组的「GitHu
 
 ## Charlie-Yong/HistoryKG（v13 脱敏主线）
 
-**`Charlie-Yong/HistoryKG` 是代码与文档的唯一公开主仓，`main` 从 v13（图谱赋能 LLM 自主查证）起步**，保留前期 HistoryKG v2 全部历史冻结基线实验（主仓库 `pallets/itsdangerous`，跨仓零代码迁移验证 `pallets-eco/blinker`）。
+**`Charlie-Yong/HistoryKG` 是代码与文档的唯一公开主仓，`main` 从 v13（图谱赋能 LLM 自主查证）起步**，保留前期 HistoryKG v2 全部历史冻结基线实验（主仓库 `pallets/itsdangerous`：4,067 实体 / 11,674 关系；跨仓零改代码迁移验证 `pallets-eco/blinker`：3,396 实体 / 5,958 关系 / 5 条官方 `Closes`）。
 
-- **架构升级**：将本地 Neo4j 图谱、SQLite 标题/全文索引、完整冻结讨论与便携冻结 Git 核验回执（`git-evidence.jsonl`，含正式版/预发布/历史标签核验及第一父提交逐行补丁）封装为 5 个只读本地工具，允许开启适度思考的 LLM 多步按需查证与自我纠偏，工作台透明呈现「查证轨迹（图谱导航过程）」、五级证据卡片与 Neo4j 关系路径图，同时保留「快速单轮回答」与严格零模型调用的「只查证据（可离线）」。
-- **核心实测结果（阶段三通用修正后）**：
-  - 同资料 5 题（A）：**`13/13`**（中位 `5.35s`，追平本地 Codex `13/13 @ 61.80s`）；
-  - 两套无编号教授盲测（B / C）：均达 **`14.5/15`**（在线 `10.5/11`、离线 `4/4` 严格 0 模型调用）；
-  - 严苛 12 题（D）：由单轮图谱 `8.5/32` 跃升至 **`30.5/32`**（中位 `14.20s`）；
-  - Blinker 跨仓零代码迁移（E，8 题）：**`17.5/18`**（GraphQL 官方 `Closes` 链直接绑定过关）；
-  - 代码锁定后新增 4 道未见无编号盲测（F）：**`11.5/12`**；
-  - 21 题同模型有/无图谱配对消融（A+D+F）：图谱 `55/57` vs 文本 `52/57`（胜 2 平 19 负 0，593/593 引文 100% 通过 Unicode 偏移核验；如实说明仅 `D/A12` 为内容净胜、`F/F2` 为文本臂第 7 步超时，小样本不做统计显著性宣称）。
+- **架构升级**：将本地 Neo4j 5.26 图谱、SQLite FTS5 标题/全文索引、完整冻结讨论与便携冻结 Git 核验回执（`git-evidence.jsonl`，含正式版/预发布/历史标签核验及第一父提交逐行补丁）封装为 5 个只读本地工具，允许开启低思考档的 LLM 多步按需查证与自我纠偏；工作台透明呈现「查证轨迹（图谱导航过程）」、五级证据卡片、`evidence_pool` Unicode 区间校验与 Neo4j 2D 关系路径图，同时保留「快速单轮回答」、「只查证据（可离线）」及零模型调用的「交互图谱探查（0 费用）」（含 Blinker 2×3 零交叉官方 `Closes` vs `ClaimsToClose` 审计）。
+- **核心实测结果（各冻结基线独立报告、不跨版混算）**：
+  - **Group G 同模型五路对照（8 题双仓 / 24 分，`bailian/deepseek-v4.1-flash-1017`）**：严格可核验得分从纯大模型 **`0.0/24`**（无引文纯事实 3.5/24，5/8 题编造）→ 单轮文本 **`3.5/24`** → 单轮图谱 **`5.0/24`** → 多步文本 Agent **`20.5/24`** 跃升至图谱 Agent **`24.0/24 (100%)`**，相对多步文本净胜 **`+14.6pp`**（胜 3 / 平 5 / 负 0）且反向节省 **`22.3%` Token**；
+  - **Action 2 专项审计**：`heldout20` 全部 4 个非机器人漏抽/偏差议题下游灵敏度 **`8.0/8.0 (100%)`**（中位 `8.79s`）；独立升级复测 **`14.5/15`**；外仓 Flask URL **`0.042s / 0 调用`** 直接拒答；
+  - **Stage 3 基线与 21 题消融**：同资料 5 题（A）`13/13`；两套无编号盲测（B / C）均达 `14.5/15`（离线 4 题均 `4/4` 且 0 调用）；严苛 12 题（D）`30.5/32`；Blinker 8 题（E）`17.5/18`；修后新 4 题（F）`11.5/12`。21 题配对消融（A+D+F）图谱 `55/57` vs 文本 `52/57`（胜 2 平 19 负 0，593/593 引文 100% 通过 Unicode 偏移核验；如实说明仅 `D/A12` 为内容净胜、`F/F2` 为文本臂第 7 步超时，小样本不做统计显著性宣称）。
 
 | 要做的事 | 打开 |
 | --- | --- |
-| 核对新版 12 页期末 PPT | [12 页期末 PPT](demo/final/ItsDangerous-期末汇报.pptx)（预览见 `demo/final/previews/`） |
-| 读 29 页技术报告 | [技术报告 PDF](output/pdf/ItsDangerous-技术报告.pdf) · [报告源码](reports/itsdangerous_final.md) |
-| 启动工作台与练讲稿 | [v13 安装与五分钟讲稿](demo/final/ItsDangerous-操作与讲稿.md) · [答辩追问应答小抄](demo/final/答辩追问应答小抄.md) |
-| 核对新版与历史实验 | [v13 图谱 Agent 评测汇总](evaluation/kg-agent-20261205/README.md) · [v2 历史实验汇总](evaluation/itsdangerous-v2-20261126/README.md) · [评测总索引](evaluation/README.md) |
+| 核对精简 3 页答辩 PPT | [3 页期末 PPT](demo/final/ItsDangerous-期末汇报.pptx)（预览见 `demo/final/previews/slide-01.png`–`slide-03.png`） |
+| 读 ACL 双栏技术报告 | [技术报告 PDF（10–12 页）](output/pdf/ItsDangerous-技术报告.pdf) · [LaTeX 源码](reports/tex/main.tex) · [历史 Markdown 源稿](reports/itsdangerous_final.md) |
+| 一键启动工作台与练讲稿 | [v13 安装与五分钟讲稿](demo/final/ItsDangerous-操作与讲稿.md) · [答辩追问应答小抄](demo/final/答辩追问应答小抄.md) · `tools/launch_demo.py` |
+| 核对新版与历史实验 | [Group G 与 Action 2 汇总](evaluation/kg-agent-20261205-agg/README.md) · [Stage 3 评测汇总](evaluation/kg-agent-20261205/README.md) · [v2 历史实验汇总](evaluation/itsdangerous-v2-20261126/README.md) · [评测总索引](evaluation/README.md) |
 | 查版本与课程核对清单 | [材料说明](demo/final/材料说明.md) · [课程要求与期末改进清单](deliveries/review/2026-11-20-课程要求与期末改进清单.md) |
 
 ## 开发与测试（Python 3.11）
@@ -29,6 +26,18 @@ HistoryKG 是复旦《知识图谱概念与技术》2026 秋第九组的「GitHu
 python3.11 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt pypdf
 .venv/bin/python -m pytest -q
+```
+
+演示机双仓一键启动（自动探测 JDK 21 / Neo4j 5.26 并兼容中文路径）：
+
+```sh
+.venv/bin/python -m tools.launch_demo --port 8517
+```
+
+重新编译 ACL 双栏 XeLaTeX 技术报告（需 TeX Live `xelatex` + `bibtex`）：
+
+```sh
+.venv/bin/python reports/build_pdf.py
 ```
 
 Windows PowerShell 对应使用 `py -3.11 -m venv .venv`，再运行 `.\.venv\Scripts\python.exe -m pip install -r requirements.txt pypdf` 和 `.\.venv\Scripts\python.exe -m pytest -q`。从脱敏彩排包冷启动工作台见 [安装与五分钟讲稿](demo/final/ItsDangerous-操作与讲稿.md)。从公开仓库 URL 建图需要自行配置采集、Neo4j 5.26 和模型通道。[采集器说明](docs/collector.md) · [图谱检索说明](docs/graph_query.md) · [流水线接口](docs/public_interfaces.md)
@@ -41,10 +50,10 @@ Windows PowerShell 对应使用 `py -3.11 -m venv .venv`，再运行 `.\.venv\Sc
 
 | 目录 | 用途 |
 | --- | --- |
-| `historykg/`、`app/` | 采集、知识抽取、Neo4j/SQLite 图谱检索、5 工具查证引擎（`agent_tools.py`/`agent.py`）与三档 Streamlit 工作台。 |
-| `tools/`、`config/` | 便携启动（`serve_frozen.py`）、冻结 Git 回执生成（`freeze_git_evidence.py`）、打包器与隐私扫描。 |
-| `demo/final/`、`reports/`、`output/pdf/` | v13 脱敏版 12 页 PPT、29 页论文式技术报告、图表、讲稿与追问小抄。 |
-| `evaluation/` | `kg-agent-20261205`（v13 阶段二/三实测与 21 题消融）、`itsdangerous-v2-20261126` 与 `itsdangerous-final-20261121` 独立基线。 |
-| `tests/`、`fixtures/`、`repro/` | 自动化回归测试、合成数据与旧版重建资源。v13 全量实库回归含隔离 Neo4j 与 PostgreSQL，287 通过、0 跳过。默认离线测试基线为 217+ 通过。 |
+| `historykg/`、`app/` | 采集、知识抽取、Neo4j/SQLite 图谱检索、5 工具查证引擎（`agent_tools.py`/`agent.py`）与三档 + 0 费用探查 Streamlit 工作台。 |
+| `tools/`、`config/` | 双仓一键启动器（`launch_demo.py`）、便携启动（`serve_frozen.py`）、冻结 Git 回执生成（`freeze_git_evidence.py`）、打包器与隐私扫描。 |
+| `demo/final/`、`reports/`、`output/pdf/` | v13 脱敏版 3 页答辩 PPT、ACL 双栏 XeLaTeX 技术报告（`reports/tex/`、`reports/build_pdf.py`）、高清图表（`fig1`–`fig8`）、5 分钟大白话讲稿与追问小抄。 |
+| `evaluation/` | `kg-agent-20261205-agg`（Group G 五路对照与 Action 2 审计）、`kg-agent-20261205`（Stage 2/3 与 21 题消融）、`itsdangerous-v2-20261126` 与 `itsdangerous-final-20261121` 独立基线。 |
+| `tests/`、`fixtures/`、`repro/` | 自动化回归测试、合成数据与旧版重建资源。v13 全量实库回归含隔离 Neo4j 与 PostgreSQL，287 通过、0 跳过。 |
 
-本仓库保留完整脱敏代码与材料；成员真实姓名、学号与组内互评仅保存在本地课程实名提交版，绝不纳入本仓库。早期协作规划、六人分工记录、期中材料与 Flask 基线可按原公开仓追溯：[原始提交和成员贡献历史](https://github.com/Charlie-Yong/relore-kg-archaeologist/tree/486448b77e7905c670e049418923d9e51c2cecb2)。
+本仓库保留完整脱敏代码与材料；成员真实姓名、学号与组内互评仅保存在仓外本地课程实名提交版，绝不纳入本仓库。早期协作规划、六人分工记录、期中材料与 Flask 基线可按原公开仓追溯：[原始提交和成员贡献历史](https://github.com/Charlie-Yong/relore-kg-archaeologist/tree/486448b77e7905c670e049418923d9e51c2cecb2)。

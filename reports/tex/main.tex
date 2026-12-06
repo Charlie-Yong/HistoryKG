@@ -1,0 +1,437 @@
+\documentclass[11pt]{article}
+\usepackage[preprint]{acl}
+\usepackage{fontspec}
+\usepackage{xeCJK}
+\usepackage{booktabs}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{tabularx}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{multirow}
+\usepackage{float}
+
+\setmainfont{Times New Roman}
+\setsansfont{Helvetica Neue}
+\setmonofont[Scale=0.86]{Menlo}
+\setCJKmainfont[BoldFont={Songti SC Bold},ItalicFont={Kaiti SC}]{Songti SC}
+\setCJKsansfont{Hiragino Sans GB}
+\setCJKmonofont{Hiragino Sans GB}
+\xeCJKsetup{CJKspace=true}
+
+\definecolor{kgdark}{HTML}{0C3930}
+\definecolor{kggreen}{HTML}{0F766E}
+\definecolor{kgblue}{HTML}{175CD3}
+\definecolor{kgamber}{HTML}{B45309}
+\definecolor{kgmuted}{HTML}{475569}
+
+\setlist[itemize]{leftmargin=1.3em, itemsep=1.5pt, topsep=3pt, parsep=0pt}
+\setlist[enumerate]{leftmargin=1.4em, itemsep=1.5pt, topsep=3pt, parsep=0pt}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\setlength{\titlebox}{4.6cm}
+\emergencystretch=1.5em
+
+\title{HistoryKG：面向软件演化历史的可追溯知识图谱问答系统}
+
+% __AUTHOR_BLOCK_START__
+\author{
+  复旦大学《知识图谱概念与技术》2026 秋第九组（脱敏公开版）\\
+  成员代号：P1 \quad P2 \quad P3 \quad \textbf{P4（汇报人）} \quad P5 \quad P6 \\
+  \texttt{https://github.com/Charlie-Yong/HistoryKG}
+}
+% __AUTHOR_BLOCK_END__
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+开源软件仓库的设计决策、代码补丁与版本归属分散在 Issue、Pull Request（PR）、代码评审、Git 历史与官方发布中。本文设计并实现了面向软件演化历史的可追溯知识图谱问答系统 \textbf{HistoryKG（v13）}。系统严格遵循零目标代码执行安全边界，依托只读 Git、Python \texttt{ast} 静态解析、REST 与只读 GraphQL 构建 \textbf{9 类实体、14 类有向关系与五级证据体系}（主仓 \texttt{pallets/itsdangerous} 含 4,067 实体 / 11,674 关系；零改代码迁移仓 \texttt{pallets-eco/blinker} 含 3,396 实体 / 5,958 关系与 5 条官方 \texttt{Closes}），并升级为由 5 个本地只读工具与便携 \texttt{git-evidence.jsonl} 驱动的图谱赋能多步查证引擎（KG-empowered Agent），结合 \texttt{evidence\_pool} 的 Unicode 区间复验与三档交互式 2D 工作台实现端到端可追溯问答。在同模型（\texttt{bailian/deepseek-v4.1-flash-1017}）双仓 8 题 Group G 五路对照中，严格可核验得分从纯大模型 \texttt{0.0/24}（5/8 题编造）、单轮文本 \texttt{3.5/24}、单轮图谱 \texttt{5.0/24}、多步文本 Agent \texttt{20.5/24} 跃升至图谱 Agent \textbf{24.0/24（100\%）}，相对多步文本提升 \textbf{+14.6\,pp}（胜 3 / 平 5 / 负 0）且反向节省 \textbf{22.3\%} Token；在 Stage 3 的 21 题配对消融中，图谱臂为 \textbf{55/57}（593/593 全量引文复验通过）、文本臂为 \textbf{52/57}（胜 2 / 平 19 / 负 0，其中 \texttt{D/A12} 为内容净胜，\texttt{F/F2} 为文本臂第 7 步超时，小样本不宣称统计显著性）。同时，\texttt{PROMPT\_V2} 将抽取精确率提升至 \texttt{66.7\%}（\texttt{orig30}）与 \texttt{75.0\%*}（\texttt{heldout20}）且自动化误报归零，下游 \texttt{8/8} FN 敏感性测试验证 \texttt{Decision} 为高精确率捷径而非单点故障；Neo4j 5.26 在 10× 克隆下取得 \textbf{7.80×} P50 检索提速，\texttt{T1→T3} 增量写入提速 \textbf{1.19×}，成品工作台在 1280×720 Headless Chrome 下通过在线、离线零调用（1.42\,s）与越仓秒拒（0.042\,s / 0.212\,s）验收。
+\end{abstract}
+
+\section{引言}
+\label{sec:intro}
+
+接手持续演化多年的开源软件仓库时，仅阅读最新 \texttt{README} 或当前源码无法回答工程演进中的深层因果问题 \citep{fudan2026kgcourse}。围绕“GitHub 项目考古学家”任务设定，实际维护与审计需求集中体现为三类跨源多跳问题：
+\begin{enumerate}
+  \item \textbf{决策—依据链（为什么做 / 拒绝过什么）}：例如 \texttt{pallets/itsdangerous} \citep{pallets2024itsdangerous} 为何移除 \texttt{simplejson}、为何弃用 \texttt{\_\_version\_\_}，又为何拒绝在库内提供加密载荷或切换默认 SHA-1？讨论帖往往同时包含用户提议与维护者驳回，易混淆“提议过”与“已采纳”。
+  \item \textbf{关闭—合并—变更链（改动真落到了哪里）}：PR 正文中的 \texttt{closes \#146} 仅为提交者文本声称（\texttt{ClaimsToClose}），不同于平台合并触发的官方关联（\texttt{Closes}）；未合并 PR 亦可能残留哈希字段，而静态函数定义（\texttt{Defines}）也不等同于某次 PR 实际修改的代码行区间。
+  \item \textbf{提交—标签—发布链（进了哪个正式版）}：开源项目常并存维护分支标签（如 \texttt{2.1.x}）与正式 GitHub Release（如 \texttt{2.0.0}、\texttt{2.2.0}），必须依靠提交到标签的祖先可达性及官方发布元数据交叉核对，才能避免相邻版本张冠李戴。
+\end{enumerate}
+
+现有三类主流问答范式在上述场景均存在明显短板：\textbf{闭卷纯大模型（Bare LLM）} 缺乏精确历史时间线记忆，常虚构 PR 编号与发布日期（Group G 中 5/8 题出现编造）；\textbf{经典纯文本 RAG} \citep{lewis2020rag} 缺少跨实体关系索引，难以从无编号描述跨越到合并提交、改动文件与版本标签；\textbf{通用编码 Agent} 虽可通过终端读取本地仓库获得高准确率，但往往伴随分钟级延迟与百万级 Token 吞吐，且缺少结构化的证据强度分级与离线降级路径。受 GraphRAG \citep{edge2024graphrag} 与代码知识图谱 DeepLink \citep{xie2019deeplink} 启发，我们将研发历史组织为强类型知识图谱并赋予 LLM 自主工具导航能力 \citep{yao2023react,schick2023toolformer}。本文主要贡献如下：
+\begin{enumerate}
+  \item \textbf{严格语义分层的可追溯图谱构造}：在不执行目标仓任何代码的前提下，构建 9 类实体、14 类有向关系与五级证据体系，严格区分 \texttt{ClaimsToClose}、\texttt{Closes}、\texttt{MergedAs}、\texttt{ReachableIn} 与静态 \texttt{Defines}。
+  \item \textbf{面向规模与演化的 Neo4j + FTS5 混合底座}：实现分批事务写入、SQLite FTS5 trigram \citep{sqlite2024fts5} 与 Diff SHA 点查、\texttt{cypher\_subgraph} 按需检索及 \texttt{apply\_delta} 时序增量更新（10× 规模下实现 7.80× P50 提速）。
+  \item \textbf{\texttt{PROMPT\_V2} 去噪抽取与秒级 Pareto 通道}：使机器人升级误报在 \texttt{orig30} 与 \texttt{heldout20} 均降至 0，并修正网关 \texttt{reasoning\_effort="none"} 使快速通道在公共 6 题取得 17/17（中位 3.40\,s）。
+  \item \textbf{5 工具图谱聚合查证内核与双仓实证}：构建 \texttt{search\_graph} 等 5 个本地只读工具与便携 \texttt{git-evidence.jsonl}，通过 \texttt{evidence\_pool} 强制绑定 Unicode 原文区间，在 Group G 五路对照取得 24.0/24（+14.6\,pp、-22.3\% Token），并诚实报告 Stage 3 的 21 题配对消融边界（55/57 vs 52/57）及下游 8/8 FN 容错。
+  \item \textbf{零改代码跨仓迁移与三档工作台}：在 \texttt{pallets-eco/blinker} \citep{pallets2024blinker} 零改代码全历史建图并实测官方 \texttt{Closes} 审计；落地三档交互式 2D 工作台、双仓一键启动器与 4 级现场兜底流程。
+\end{enumerate}
+
+\section{任务形式化与安全及拒答边界}
+\label{sec:task}
+
+\subsection{零代码执行采集安全边界}
+给定公开 GitHub Python 仓库地址与采集配置，系统须在\textbf{不安装目标仓依赖、不导入或运行目标仓任何脚本}的安全前提下完成建图。所有原始数据仅来自四类只读途径：（1）只读 Git 命令（\texttt{git rev-list}、\texttt{git diff-tree}、\texttt{git ls-tree}）；（2）Python 标准库 \texttt{ast} 静态语法树解析 \citep{python2024ast}；（3）GitHub REST \texttt{GET} 接口；（4）指向官方端点的只读 GraphQL \texttt{POST} 查询 \citep{github2024graphql}（契约校验器拦截任何含 \texttt{mutation} 的载荷）。所有文档在入库前规范化为 LF 换行，按 \texttt{(repo, origin\_key, sha256(text))} 生成确定性 \texttt{source\_id} 并冻结为不可变来源池，下游问答严禁脱离冻结池外推。
+
+\subsection{子任务一：讨论单元级决定抽取}
+设冻结后的完整讨论单元集合为 $\mathcal{U}=\{u_1,\dots,u_m\}$，每个单元 $u_i$ 聚合一条 Issue 或 PR 的正文、全部普通评论、Review 与行内评审，并配套工程主体目录 $\mathcal{S}$。抽取模块输出原子设计决定集合 $D(u_i)=\{d_1,\dots,d_k\}$，每条决定 $d$ 须满足：
+\begin{itemize}
+  \item \textbf{主体归属（\texttt{subject\_id}）与采纳状态（\texttt{status}）}：归属至 $\mathcal{S}$ 中的规范化主体，外部依赖保留 \texttt{external\_project} 或 \texttt{unresolved}；状态严格划分为 \texttt{proposed}（提议未决）、\texttt{accepted}（明确采纳或合并落地）与 \texttt{rejected}（明确拒绝或维持现状 \texttt{keep}）。
+  \item \textbf{陈述与原文锚定理由}：输出原子陈述 \texttt{statement} 与原文理由 \texttt{rationale}，每条引文以零起始左闭右开 Unicode 码点区间 \texttt{(source\_id, start, end, quote)} 锚定至冻结原文；无原文理由时留空，禁止模型事后补写。
+\end{itemize}
+
+\subsection{子任务二：多跳问答、引文绑定与拒答协议}
+给定自然语言问题 $q$、意图类别 $c \in \{\text{search}, \allowbreak \text{trace}, \allowbreak \text{timeline}, \allowbreak \text{dependencies}, \allowbreak \text{compare}\}$ 与目标 \texttt{dataset\_id}，问答引擎输出符合契约 \texttt{1.4.2} \texttt{QueryResult} 的结构化响应，其核心不变量如下：
+\begin{equation}
+  \forall e=(s, a, b, q_{\text{txt}}) \in \mathcal{E}_{\text{pool}},\quad \mathrm{Text}(s)[a:b] \equiv q_{\text{txt}}
+\end{equation}
+即模型在最终答案中引用的每一个 \texttt{passage\_id} 均必须来自本次交互中由工具实时登记的 \texttt{evidence\_pool}，并满足 Unicode 字符区间逐字一致（需要指出的是，区间一致保证“引文真实存在”，而“论断是否获得引文语义支撑”仍由独立评判项核查）。状态字段区分为 \texttt{ok}（有据作答）、\texttt{empty}（冻结范围内查无记录或假前提否定）、\texttt{unsupported}（超出冻结仓库范围）与 \texttt{error}。对于指向外部仓库（如 Flask）的 URL 或询问不存在的模块/编号，系统执行前置拦截或基于零检索证据的诚实拒答，严禁依靠参数记忆编造。
+
+\section{本体 Schema 与五级证据可信度体系}
+\label{sec:schema}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.92\textwidth]{figures/fig2_schema_and_evidence_chain.png}
+  \caption{HistoryKG 契约 \texttt{1.4.2} 本体 Schema（9 类实体、14 类有向关系）、五级证据强度分层及双仓真实多跳证据链对照。图中 \texttt{SourceDocument} 以虚线容器标示为冻结原文载体（隶属于来源层而非 9 类工程实体），直观对比 \texttt{ItsDangerous} \texttt{PR\#152} 的 \texttt{simplejson} 移除链与 \texttt{Blinker} 的官方 \texttt{Closes} vs 文本 \texttt{ClaimsToClose} 审计链。}
+  \label{fig:schema}
+\end{figure*}
+
+\subsection{冻结数据集规模与双仓基线隔离}
+为保证所有历史实验可审计且不被线上仓后续提交污染，我们建立两套独立冻结基线（严格禁止跨版本、跨仓库混算）：
+\begin{itemize}
+  \item \textbf{主仓 \texttt{pallets/itsdangerous}}（冻结于 \texttt{2026-11-16T06:31:18Z}，提交 \texttt{672971d6}）：含 \textbf{7,417} 条 \texttt{SourceDocument}、\textbf{438} 个讨论单元、\textbf{14,897} 条字符偏移证据与 \textbf{1,558} 个主体条目，入库 \textbf{4,067} 个实体与 \textbf{11,674} 条关系。因该冻结时刻尚未开启 GraphQL 实时采集，库内忠实保留 \texttt{ClaimsToClose=32} 而 \texttt{Closes=0}。
+  \item \textbf{迁移仓 \texttt{pallets-eco/blinker}}（\texttt{2026-11-26} 零改代码全历史构建）：含 \textbf{3,652} 条来源、\textbf{191} 个讨论单元与 \textbf{7,339} 条证据，入库 \textbf{3,396} 个实体与 \textbf{5,958} 条关系，并在端到端流水线中首次捕获 \textbf{\texttt{Closes=5}} 条 GitHub GraphQL 官方关闭边。
+\end{itemize}
+
+\subsection{9 类实体与 14 类有向关系（Contract 1.4.2）}
+依据 \texttt{historykg/contracts.py}（版本 \texttt{1.4.2}），图谱严格限定 \textbf{9 类实体} 与 \textbf{14 类有向关系}（拓扑见图~\ref{fig:schema}A，双仓全量统计见表~\ref{tab:schema}）。为避免多版本演化中的实体混叠，构造时施行三项消歧约束：（1）\texttt{File} 与 \texttt{Function} 均绑定提交哈希（\texttt{file@sha}），区分不同历史版本的函数快照；（2）\texttt{Developer} 仅从 PR API 的 \texttt{user} 与 \texttt{merged\_by} 提取 \texttt{Authored} 和 \texttt{Merged}，不以 Git 提交邮箱反推 PR 归属；（3）\texttt{Release} 按 \texttt{(repo, tag)} 建键，通过官方接口字段显式区分正式发布、预发布与普通历史分支标签。
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabularx}{\textwidth}{L{2.5cm} L{6.8cm} Y}
+\toprule
+\textbf{维度与分类} & \textbf{契约类型与冻结计数（ItsDangerous / Blinker）} & \textbf{关键语义与生成方法} \\
+\midrule
+\textbf{工程实体（9 类）} &
+\texttt{Project} (1/1), \texttt{Release} (32/17), \texttt{Issue} (126/54), \texttt{PullRequest} (312/137), \texttt{Commit} (678/317), \texttt{File} (1,119/578), \texttt{Function} (1,235/2,097), \texttt{Developer} (94/44), \texttt{Decision} (470/151) &
+主仓合计 \textbf{4,067} 实体；迁移仓零改代码全历史构建合计 \textbf{3,396} 实体。 \\
+\midrule
+\textbf{强事实与版本关系（8 类）} &
+\texttt{HasRelease} (32/17), \texttt{Closes} (0/5), \texttt{MergedAs} (220/87), \texttt{Touches} (534/281), \texttt{ReachableIn} (6,348/2,368), \texttt{MentionsPR} (0/10), \texttt{Authored} (312/137), \texttt{Merged} (230/92) &
+源自 GitHub REST / 只读 GraphQL 官方字段（\texttt{github\_api}）与裸仓 \texttt{git rev-list} / \texttt{diff-tree}（\texttt{git}）；主仓/迁移仓共含 11,674 / 5,958 条关系。 \\
+\midrule
+\textbf{静态与语义关系（6 类）} &
+\texttt{Defines} (1,235/2,097), \texttt{ChangesTo} (482/252), \texttt{Imports} (1,267/267), \texttt{ClaimsToClose} (32/5), \texttt{ABOUT} (470/151), \texttt{EVIDENCED\_BY} (512/189) &
+源自 Python \texttt{ast} 静态扫描（\texttt{ast}）、正文关闭词正则（\texttt{text\_rule}）与区间校验抽取（\texttt{llm}）。 \\
+\bottomrule
+\end{tabularx}
+\caption{HistoryKG 契约 \texttt{1.4.2} 的 9 类实体与 14 类有向关系在 \texttt{ItsDangerous}（4,067 / 11,674）与 \texttt{Blinker}（3,396 / 5,958）冻结图谱中的精确计数。}
+\label{tab:schema}
+\end{table*}
+
+\subsection{五级证据可信度与语义边界铁律}
+不同采集通道的客观可靠性差异显著。系统在入库校验（\texttt{io.py}）与前端卡片中强制标注五级证据强度（图~\ref{fig:schema}B）：
+\begin{enumerate}
+  \item \textbf{\texttt{[1] 官方API}}（\texttt{github\_api}）：\texttt{Closes}、\texttt{MergedAs}、\texttt{HasRelease}、\texttt{Authored}、\texttt{Merged} 及发布 UTC 时间，具最高客观权威性。
+  \item \textbf{\texttt{[2] Git实证}}（\texttt{git}）：\texttt{Touches}、\texttt{ChangesTo} 与 \texttt{ReachableIn}，经裸仓祖先遍历或 \texttt{diff-tree} 证实。
+  \item \textbf{\texttt{[3] AST静态}}（\texttt{ast}）：\texttt{Defines} 与 \texttt{Imports}，精确记录静态语法结构与行号区间。
+  \item \textbf{\texttt{[4] 文本声称}}（\texttt{text\_rule}）：\texttt{ClaimsToClose} 与 \texttt{MentionsPR}，仅代表作者在文本中的声称。
+  \item \textbf{\texttt{[5] LLM抽取}}（\texttt{llm}）：\texttt{ABOUT}（指向 \texttt{Project} / \texttt{Issue} / \texttt{PullRequest} / \texttt{File}）与 \texttt{EVIDENCED\_BY}（指向 \texttt{SourceDocument}），提供高精确率语义导航捷径。
+\end{enumerate}
+
+在此体系下，系统硬性守护两条语义边界铁律：第一，\textbf{\texttt{ClaimsToClose} $\neq$ \texttt{Closes} $\neq$ \texttt{MergedAs} $\neq$ \texttt{ReachableIn}}。以 \texttt{ItsDangerous} 的 \texttt{simplejson} 移除链为例（图~\ref{fig:schema}B），\texttt{Decision} 经 \texttt{ABOUT} 锚定至 \texttt{Issue\#146}，\texttt{PR\#152} 在正文文本声称关闭（\texttt{ClaimsToClose}）该议题并实际合并为提交 \texttt{981ade6e}（\texttt{MergedAs}），进而由 \texttt{Touches} 落盘至 \texttt{\_json.py} 并由 \texttt{ReachableIn} 证实进入正式版 \texttt{Release(2.0.0)}；而在 \texttt{Blinker} 中，\texttt{PR\#141} 同时拥有官方 \texttt{Closes} 与文本 \texttt{ClaimsToClose}，而未合并的 \texttt{PR\#57} 仅存在指向 \texttt{Issue\#56} 的 \texttt{ClaimsToClose} 边，绝不能误判为已关闭。第二，\textbf{\texttt{Defines} $\neq$ 本次 PR 改动}：文件内静态定义的函数集合不等于该提交实际增删的函数或行区间，须通过逐行第一父补丁核验。
+
+\section{系统架构与关键实现}
+\label{sec:arch}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.84\textwidth]{figures/fig1_architecture.png}
+  \caption{HistoryKG v13 四层可追溯图谱系统总体架构：只读采集与 \texttt{PROMPT\_V2} 抽取层、Neo4j 5.26 + FTS5 + \texttt{git-evidence.jsonl} 混合存储层、5 工具图谱聚合查证内核以及支持三档模式切换与 0 费用探查的交互式 2D 工作台。}
+  \label{fig:arch}
+\end{figure*}
+
+图~\ref{fig:arch} 展示了 HistoryKG v13 的四层系统架构。围绕可扩缩性、去噪、通用跨仓与可控多步查证，我们在四个核心层面完成工程升级。
+
+\subsection{GraphQL 只读采集与 \texttt{PROMPT\_V2} 决定去噪}
+采集端通过只读 GraphQL \texttt{closedByPullRequestsReferences} 字段拉取平台正式确认的 \texttt{Closes} 边，并由 \texttt{io.py} 的 \texttt{\_api\_relation\_supported} 强制核验：仅当冻结来源池存在对应 GraphQL 节点实证时方允许 \texttt{Closes} 入库。针对初版抽取中 Dependabot 等机器人升版 PR 与普通报错帖引发的大量误报，\texttt{PROMPT\_V2}（\texttt{decision\_v2.0\_20261126}）增设三条负向过滤与状态对齐约束：（1）排除 Dependabot、GitHub Actions 与 \texttt{pre-commit autoupdate} 等例行版本升级；（2）排除未涉及方案取舍讨论的纯报错反馈；（3）严格区分 \texttt{proposed} 与维护者拍板（\texttt{accepted}/\texttt{rejected}），并为 \texttt{rejected}/\texttt{keep} 保留完整并列理由引文。同时，模型网关 \citep{deepseek2024v3,deepseek2025r1} 针对 \texttt{thinking="disabled"} 请求显式补全 \texttt{reasoning\_effort="none"}，消除服务端隐式长链思考造成的超时与输出截断。
+
+\subsection{Neo4j 5.26 分批写入、FTS5 索引与 \texttt{apply\_delta}}
+早期全量 \texttt{snapshot} 模式在每次问答时均拉回整座图谱与全部来源文本，在 1\,GiB JVM 堆内存限制下于 \texttt{5×} 克隆写入即突破 716.8\,MiB 内存池触发 OOM。v2 至 v13 对混合存储底座进行了四项重构：（1）\textbf{分批事务写入与清理}：\texttt{GraphStore.write()} 按每批 500 条来源、1,000 条实体/关系执行短事务并维护 \texttt{HGDataset.ready} 与密码学指纹，\texttt{delete\_dataset()} 分批 \texttt{LIMIT 2000} 清理，取消数据库端大字符串排序开销 \citep{neo4j2024cypher}；（2）\textbf{SQLite FTS5 trigram 与 Diff SHA 点查}：建立 \texttt{hg\_frozen\_sources\_fts} 三元组全文表 \citep{sqlite2024fts5} 与短标识符倒排表，\texttt{git\_output} 庞大差异文本改由 \texttt{fetch\_git\_diff\_sources(scoped\_url, shas)} 精确点查；（3）\textbf{清除硬编码与 IDF 加权}：删除一切面向 \texttt{ItsDangerous} 的特化词表，改由语料逆文档频率（IDF）自适应挑选稀有关键词；（4）\textbf{\texttt{apply\_delta} 增量演化}：仅对比前后时间切片差集并幂等 \texttt{MERGE} 变更图元，保证全库指纹 100\% 一致。
+
+\subsection{5 工具图谱聚合查证内核与便携 Git 回执}
+为克服“单轮固定 12,000 字符窗口注入一次作答”在跨实体聚合同号 Issue/PR、长讨论尾评与版本边界核对上的盲区，我们在 \texttt{agent.py} 与 \texttt{agent\_tools.py} 构建了面向 Neo4j 显式关系网的 5 工具聚合查证内核：
+\begin{enumerate}
+  \item \texttt{search\_graph}：融合 FTS5 trigram、IDF 稀有词加权、符号路径匹配与 Neo4j 邻接提案，返回规范 \texttt{ref}、实体类型、官方状态摘要及文件计数（预览仅作线索，不可直接引用）。
+  \item \texttt{inspect\_graph\_entity}：从 \texttt{PR\#326}、\texttt{Commit:<sha>}、\texttt{File:<path>} 出发执行 1–2 跳 Neo4j 遍历与 Release Delta / File AST 聚合，并对 \texttt{Release}/\texttt{Project} 实施代表路径与单跳分页限流，防止高扇出节点挤占上下文。
+  \item \texttt{read\_source}：按时间序分页读取冻结正文、普通评论、Review 与行评审，显式回报各部分真实入库条数，避免把 GitHub API 计数字段误判为原文缺失。
+  \item \texttt{check\_git\_evidence}：联合核验 PR 官方合并状态（未合并直接回报 \texttt{not\_merged}）与便携 \texttt{git-evidence.jsonl} 回执，逐标签判定正式 Release、预发布（如 \texttt{2.0.0rc2}）与历史分支标签包含关系，并在第一父补丁顶部保留完整 \texttt{--name-status} 文件清单。
+  \item \texttt{list\_project\_inventory}：分页盘点官方发布清单、默认分支 \texttt{git ls-tree} 文件树与按状态过滤的全局决策账本，配合 \texttt{complete} 标志区分“确认不存在”与“尚未翻页”。
+\end{enumerate}
+
+模型默认以低思考档（\texttt{reasoning\_effort=\allowbreak"low"}）运行最多 6 轮结构化 JSON 决策（\texttt{call\_tools} 或 \texttt{final\_answer}），工具输出每轮限额约 40,000 字符并支持偏移分页。所有工具返回的原文片段均经过数据集归属与区间检查后登记入递增编号的 \texttt{evidence\_pool}；最终答案中若引用任何未登记或区间不匹配的编号，校验器直接打回并在预算内要求同一模型纠偏。
+
+\subsection{交互式 2D 工作台、双仓启动器与 Blinker 审计视图}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.475\textwidth]{figures/fig6_workbench_demo.png}\hfill
+  \includegraphics[width=0.475\textwidth]{figures/fig8_blinker_closes_audit.png}
+  \caption{升级版 Streamlit 工作台在 1280×720+ 实机界面截图。左图（\texttt{fig6}）：\texttt{ItsDangerous} 在线问答模式查询 \texttt{signer.py} AST 依赖与历史 PR（展示六项遥测、带 \texttt{[Git实证]} 徽章的论断卡片与 31 实体 / 30 关系的 2D Neo4j 子图）；右图（\texttt{fig8}）：0 模型调用交互探查 \texttt{pallets-eco/blinker} 官方关闭审计视图，2×3 零交叉双弧直观对比 5 条官方 \texttt{Closes}（蓝实线）与 5 条 \texttt{ClaimsToClose}（橙虚线），揪出未合并自称关闭的 \texttt{PR\#57}。}
+  \label{fig:workbench}
+\end{figure*}
+
+图~\ref{fig:workbench} 展示了升级后的 Streamlit 双仓工作台实拍界面。工作台顶部支持一键切换 \texttt{pallets/itsdangerous} 与 \texttt{pallets-eco/blinker}，并提供三大互斥模式：\textbf{「智能图谱查证（默认推荐）」}、\textbf{「快速单轮回答」}（v2 3.4\,s 秒级通道）与严格零模型调用的\textbf{「只查证据（可离线）」}；此外设有独立\textbf{「交互图谱探查（0 费用）」}视图（含全图总览、官方关闭审计、版本增量总账、文件 AST 与演化及开发者与决策五类面板）。在 \texttt{Blinker} 的官方关闭审计面板（图~\ref{fig:workbench} 右）中，2×3 零交叉布局并排呈现了 4 对双弧一致（\texttt{PR\#141}、\texttt{\#174}、\texttt{\#83}、\texttt{\#63}）、1 对仅官方绑定（\texttt{PR\#41} $\to$ \texttt{Issue\#46}）与 1 对未合并却自称关闭（\texttt{PR\#57} $\to$ \texttt{Issue\#56}）。配套的便携启动器 \texttt{tools/launch\_demo.py} 可自动探测可用 JDK 21（拒绝 macOS \texttt{/usr/bin/java} 占位桩）与 Neo4j 5.26，在含非 ASCII 中文路径时自动在 \texttt{/tmp/historykg-demo} 构建英文软链接，并通过 \texttt{started\_by\_self} 标志确保安全生命周期隔离。
+
+\section{实验设计与实证结果}
+\label{sec:exp}
+
+所有实验均基于锁定 JSON 与独立账本记录，不同冻结版本、题集或模型条件各自独立汇报，绝不跨版相加或篡改冻结得分。
+
+\subsection{Group G 同模型五路对照与 Stage 3 21 题消融}
+\label{sec:exp_fiveway}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.93\textwidth]{figures/fig7_kg_agent_evolution.png}
+  \caption{图谱查证引擎实证演进与消融对比（\texttt{fig7}）。A：Group G 同模型五路对照（8 题，\texttt{0.0→24.0/24}，相对多步文本 \texttt{+14.6\,pp}、省 \texttt{22.3\%} Token）；B：Stage 3 \texttt{A+D+F} 21 题配对消融（\texttt{55/57 vs 52/57}，\texttt{D/A12} 内容净胜、\texttt{F/F2} 文本超时，小样本不宣称显著）；C：Stage 2 → Stage 3 → Action 2 \texttt{legacy5} 演化（\texttt{B+C} \texttt{24/30→29/30}、\texttt{D} \texttt{26/32→30.5/32}、\texttt{legacy5} \texttt{12.5/15→14.5/15}）。}
+  \label{fig:stage3}
+\end{figure*}
+
+为在严格控制基座模型、推理档位与题集的前提下检验图谱对问答的真实增益，我们在 \textbf{Group G}（双仓 8 题跨实体聚合盲测：\texttt{G1–G5} 面向 ItsDangerous，\texttt{G6–G8} 面向 Blinker，满分 24）上使用同一模型 \texttt{bailian/deepseek-v4.1-flash-1017}（低思考档 \texttt{low}，\texttt{provider\_balance}）开展了五路端到端对照（表~\ref{tab:fiveway}）：
+
+\begin{table*}[htbp]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{L{3.1cm} r r r r r Y}
+\toprule
+\textbf{路线（Group G, 8 题）} & \textbf{严格得分} & \textbf{中位耗时} & \textbf{合计 Token} & \textbf{费用(元)} & \textbf{引文校验} & \textbf{核心诊断与误差定位} \\
+\midrule
+(1) \texttt{bare\_llm} & 0.0/24 (0.0\%) & 22.07\,s & 50,661 & 0.1940 & 0/0 & 无引文纯事实仅 3.5/24 (14.6\%)；5/8 题编造 PR 号或发布日期 \\
+(2) \texttt{single\_text\_rag} & 3.5/24 (14.6\%) & 12.92\,s & 47,099 & 0.0912 & 30/30 (100\%) & 单轮固定窗口无法跨实体聚合，G1/G4/G5 均得 0 分 \\
+(3) \texttt{single\_kg\_rag} & 5.0/24 (20.8\%) & 13.45\,s & 47,548 & 0.0941 & 405/405 (100\%) & 依靠 \texttt{Decision} 节点在 G4 较单轮文本净胜 +1.5 分 \\
+(4) \texttt{text\_agent} & 20.5/24 (85.4\%) & 37.00\,s & 1,385,633 & 1.5437 & 114/114 (100\%) & 均值 6 步、2 次触顶 7 步；缺少图谱导致 G3/G5/G7 漏项 \\
+(5) \texttt{kg\_agent} & \textbf{24.0/24 (100\%)} & \textbf{34.30\,s} & \textbf{1,076,287} & 1.5824 & \textbf{116/116 (100\%)} & 相对 \texttt{text\_agent} \textbf{+14.6\,pp}（胜 3/平 5/负 0）且省 \textbf{22.3\%} Token \\
+\bottomrule
+\end{tabularx}
+\caption{Group G 同模型五路对照汇总（\texttt{five\_way\_summary.json}）。图谱 Agent 在 \texttt{G3}（\texttt{signer.py} 全量 3 源码+3 测试反向导入与 PR 链）、\texttt{G5}（已删除 \texttt{setup.py} 的 4 个真实合并 PR）与 \texttt{G7}（Blinker 全部 5 对 GraphQL \texttt{Closes} 与未合并 \texttt{PR\#57}）均取得内容净胜，8/8 题触发图谱且 7/8 题加载子图。}
+\label{tab:fiveway}
+\end{table*}
+
+表~\ref{tab:fiveway} 清楚揭示了各范式的真实边界：闭卷 LLM 存在严重的编号幻觉（如 G2 将 \texttt{\#267/\#272/\#273} 编造为 \texttt{\#522/\#523/\#524}）；单轮检索在跨源聚合题上受限于单次窗口容量（3.5–5.0/24）；而当为纯文本配备多步检索（\texttt{text\_agent}）后，得分跃升至 20.5/24，但面对反向 AST 导入（G3）、已删除文件生命周期（G5）与官方 GraphQL \texttt{Closes} 审计（G7）时，文本 Agent 不得不反复试错翻页（平均 6 步），消耗更多 Token 却仍漏掉关键项。相比之下，\texttt{kg\_agent} 借助图谱关系导航将平均步数降至 5 步、节省 22.3\% Token，并在无报错无超时下拿满 24.0/24（诚实注记：受平台单题按调用明细计费影响，\texttt{kg\_agent} 账面费用 1.5824 元略高于 \texttt{text\_agent} 1.5437 元，主因 \texttt{G2} 单题缓存/上下文计费差异）。
+
+我们进一步回溯图谱查证引擎在 \textbf{A–F} 六组题集上的诊断演进（图~\ref{fig:stage3} 与表~\ref{tab:stage3}）。Stage 2 首次多轮实现虽在 B/C 盲测取得进展，但在 A+D 17 题配对中以 39/45 负于文本臂 41.5/45（胜 1/平 13/负 3，中位 20.48\,s vs 9.57\,s），暴露了强制关系门槛导致 \texttt{B/B4} 空答、Release/Project 高扇出挤占、同号 Issue/PR 歧义、官方状态未直接分配 \texttt{passage\_id}、API 计数误判及 Git 回执缺失补丁首部六类工具接口缺陷。经过六项通用修正后，Stage 3 全批 62 份首答共获 \textbf{153.5/162}（中位 10.73\,s，186 次请求，2,343,978 tokens，3.0308 元，\textbf{593/593} 引文全通过 Unicode 校验，回归测试 280 通过 0 跳过）。
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{L{2.8cm} r r r r r Y}
+\toprule
+\textbf{题集 / 阶段} & \textbf{历史基线} & \textbf{Stage 2 (图/文)} & \textbf{Stage 3 (图/文)} & \textbf{胜/平/负} & \textbf{中位秒(图/文)} & \textbf{口径与诚实边界说明} \\
+\midrule
+A (5 题, 满分 13) & 7 / 11 / 13 & 13 / 13 & 13 / 13 & — & — & 同资料 5 题（历史为纯文本 / 图谱 / Codex） \\
+B (6 题, 满分 15) & 11.5 (v12.2) & 13 / — & \textbf{14.5} / — & — & 离线 1.32\,s & 在线 10.5/11 + 离线 4/4（0 模型调用） \\
+C (6 题, 满分 15) & 8.0 (v12.2) & 11 / — & \textbf{14.5} / — & — & 离线 1.20\,s & 在线 10.5/11 + 离线 4/4（0 模型调用） \\
+D (12 题, 满分 32) & 5.5 / 8.5 & 26 / 28.5 & \textbf{30.5} / 30 & — & — & 严苛 12 题无编号盲测 \\
+E (Blinker 8 题/18) & (6 题 12/13) & 16 / — & \textbf{17.5} / — & — & — & 含 GraphQL 官方 \texttt{Closes} 实证 \\
+F (新 4 题, 满分 12) & — & — & \textbf{11.5} / 9 & — & 17.79 / 17.47 & 代码锁定后新增盲测 \\
+\midrule
+\textbf{A+D+F (21 题)} & — & — & \textbf{55/57} vs 52/57 & \textbf{2 / 19 / 0} & 13.71 / 11.56 & \texttt{D/A12} (+0.5) 内容净胜；\texttt{F/F2} (+2.5) 文本第 7 步 \texttt{ReadTimeout} \\
+\bottomrule
+\end{tabularx}
+\caption{Stage 3 A–F 全景与 21 题同模型配对消融（\texttt{stage3\_summary.json}）。由于仅 \texttt{D/A12} 为内容净胜且样本仅为 21 题，本文不将此配对结果夸大为统计显著领先。}
+\label{tab:stage3}
+\end{table*}
+
+此外，针对 Stage 3 遗留失分的 5 题开展的独立升级后复测（\texttt{legacy5\_recheck}，绝不回写 Stage 3 冻结的 12.5/15）中，系统取得 \textbf{14.5/15}：\texttt{B/B1}（修正否定清单矛盾）、\texttt{C/C2}（直接引用 \texttt{PR\#133} 落地补丁）、\texttt{D/A07} 与 \texttt{D/A08}（补全 \texttt{2.0.0rc2} 预发布边界）均恢复 3.0/3 满分，仅 \texttt{D/A05} 仍未显式提及 \texttt{2.0.0rc2} 诚实记 2.5/3。
+
+\subsection{知识抽取 \texttt{PROMPT\_V1→V2} 与 8/8 FN 下游容错}
+\label{sec:exp_extract}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.93\textwidth]{figures/fig3_extraction_v2.png}
+  \caption{决定知识抽取 \texttt{PROMPT\_V1} 与 \texttt{PROMPT\_V2} 对比及下游容错验证。左/中面板展示 \texttt{orig30} 与 \texttt{heldout20}（显式标注 \texttt{*仅限 14 条已解析参考，总体 recall=null}）的精确率、召回率、F1、理由覆盖与误报分类下降（\texttt{bot\_bump} 归零）；右面板展示针对 \texttt{heldout20} 全部 4 个非机器人漏抽/偏差议题的下游 \texttt{kg\_agent} \texttt{8.0/8.0 (100\%)} 敏感性实测。}
+  \label{fig:extract}
+\end{figure*}
+
+我们在历史冻结集 \texttt{orig30}（30 讨论单元 / 18 条参考 / 17 项理由）与主题组不相交的 \texttt{heldout20}（20 单元 / 14 条已解析参考 + 1 条未决参考）上，以 \texttt{bailian/deepseek-v4.1-flash-1017} 抽取并由异构模型 \texttt{bailian/glm-5.3} 复核判定（图~\ref{fig:extract} 与表~\ref{tab:extract}）。由于 \texttt{heldout20} 存在 1 条未决参考（\texttt{reference\_complete=False}），依据评测协议总体精确率/召回率/F1 严格记为 \texttt{null}，表~\ref{tab:extract} 与图~\ref{fig:extract} 中报告的均为基于 14 条已解析参考的条件指标。
+
+\begin{table*}[htbp]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\textwidth}{L{3.1cm} c c c c c Y}
+\toprule
+\textbf{数据集与提示版本} & \textbf{覆盖} & \textbf{TP/FP/FN} & \textbf{精确率 [95\% CI]} & \textbf{召回率 [95\% CI]} & \textbf{F1} & \textbf{理由覆盖 / Bot 误报} \\
+\midrule
+\texttt{orig30} v1（18 参考） & 28/30 & 10/15/8 & 40.0\% [23.4, 59.3] & 55.6\% [33.7, 75.4] & 0.4651 & 5/17 (29.4\%) / 8 \\
+\texttt{orig30} v2（18 参考） & 27/30 & 10/5/8 & \textbf{66.7\%} [41.7, 84.8] & 55.6\% [33.7, 75.4] & \textbf{0.6061} & \textbf{9/17 (52.9\%) / 0} \\
+\texttt{heldout20} v1（14*） & 18/20 & 9/8/5 & 52.9\% [31.0, 73.8] & 64.3\%* [38.8, 83.7] & 0.5806 & 3/8 (37.5\%) / 6 \\
+\texttt{heldout20} v2（14*） & 20/20 & 9/3/5 & \textbf{75.0\%*} [46.8, 91.1] & 64.3\%* [38.8, 83.7] & \textbf{0.6923*} & \textbf{5/8 (62.5\%) / 0} \\
+\midrule
+\multicolumn{7}{p{\dimexpr\textwidth-2\tabcolsep}}{\textbf{共同成功覆盖交集}：\texttt{orig30}（26 单元/11 参考）v1→v2 P \texttt{28.6\%→66.7\%}、R \texttt{54.5\%→90.9\%}、F1 \texttt{0.3750→0.7692}；\texttt{heldout20}（18 单元/11 已解析）P \texttt{52.9\%→72.7\%}、R* \texttt{81.8\%→72.7\%}。} \\
+\bottomrule
+\end{tabularx}
+\caption{\texttt{PROMPT\_V1} 与 \texttt{PROMPT\_V2} 决定抽取对比（\texttt{extraction-v2-summary.json}）。\texttt{*}注：\texttt{heldout20} 因存在 1 条未决参考，总体 \texttt{recall=null}，表中仅限 14 条已解析参考的条件统计；方括号内为 Wilson 95\% 置信区间。}
+\label{tab:extract}
+\end{table*}
+
+结果显示，\texttt{PROMPT\_V2} 在两套数据集上将机器人升版误报（\texttt{bot\_bump}）分别从 8 和 6 降至 \textbf{0}，端到端精确率提升至 66.7\% 与 75.0\%*，理由覆盖率同步提升；但在小样本且包含模型失败块（如 \texttt{orig30} v2 中 \texttt{Issue\#73}、\texttt{\#145}）的条件下，Wilson 95\% 区间较宽，共同覆盖的 \texttt{heldout20} 交集召回率亦存在由 81.8\%* 降至 72.7\%* 的波动。为检验“抽取漏抽（FN）是否会导致下游问答崩盘”，我们在 Action 2 中针对 \texttt{heldout20} 上 \texttt{PROMPT\_V2} 出现的全部 4 个非机器人漏抽/状态偏差议题（\texttt{Issue\#83} 状态误标为 \texttt{proposed}，以及 \texttt{\#28}、\texttt{\#62}、\texttt{\#193} 漏抽）构造下游问答题（图~\ref{fig:extract} 右）。结果 \texttt{kg\_agent} 以中位 \textbf{8.79\,s}（全员 3 步、25/25 引文全通过）获得 \textbf{8.0/8.0（100\%）}，证实 \texttt{Decision} 节点在系统中承担高精确率导航捷径角色，即便个别讨论未抽入 \texttt{Decision}，智能体仍可通过 \texttt{search\_graph} 与 \texttt{read\_source} 直接溯源原始讨论而不致成为单点故障。
+
+\subsection{Pareto 前沿、Codex CLI 双口径与未见题盲测}
+\label{sec:exp_pareto}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.93\textwidth]{figures/fig4_qa_pareto_and_unseen.png}
+  \caption{单轮通道延迟—准确率 Pareto 前沿（含 Codex CLI \texttt{E} 组双口径对比）与 \texttt{U1–U8} 未见题盲测。图内明确区分 \texttt{B\_v2\_fast} 8 题混合中位耗时（2.98\,s）与 6 题未命中答案缓存耗时（3.26\,s），并定位 \texttt{U6} 的评测期意图路由根因。}
+  \label{fig:pareto}
+\end{figure*}
+
+表~\ref{tab:pareto} 与图~\ref{fig:pareto} 汇总了单轮问答演进及与通用编码 Agent（Codex CLI \texttt{E} 组）的审计结果。在公共 6 题（满分 17）上，显式补全 \texttt{reasoning\_effort=\allowbreak"none"} 的 \texttt{B\_v2\_fast\_nothink} 达到 \textbf{17.0/17（100.0\%）}，中位耗时仅 \textbf{3.40\,s}，较 \texttt{B\_v1}（41.7\,s）提速 12.3×、较重推理上限 \texttt{D}（154.6\,s）提速 45.5×。针对“与具备仓读和联网能力的强通用编码 Agent 对比”的追问，我们对 \texttt{Codex E} 组日志实施双口径披露：按全部 6 题端到端交付计，\texttt{Codex E} 因 \texttt{Q1}/\texttt{Q5} 输出被浏览器工具封装串替代而仅得 \textbf{10.5/17（61.8\%，中位 230.07\,s）}；剔除工具异常只计 4 道有效自然语言题（\texttt{Q3, Q7, Q9, Q11}）时，\texttt{Codex E} 取得 \textbf{10.5/11（95.5\%）}，但中位耗时达 \textbf{262.6\,s}（单题输入吞吐 149.6 万–442.6 万 tokens），同期 \texttt{B\_v2\_fast\_nothink} 为 11/11 @ 3.40\,s（需注明 HistoryKG 的前置采集索引成本另计，不计入单题延迟）。在同资料冻结 5 题补充对照（满分 13）中，纯文本 \texttt{A} 得 7/13（7.33\,s）、单轮图谱 \texttt{B} 得 11/13（7.91\,s）、可读本地 Git 的 Codex CLI 得 13/13（61.80\,s）。
+
+\begin{table}[htbp]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabularx}{\columnwidth}{L{2.35cm} r r Y}
+\toprule
+\textbf{方案（6 题 / 17）} & \textbf{得分} & \textbf{中位} & \textbf{口径与定位} \\
+\midrule
+\texttt{O} 纯大模型 & 2.0 (11.8\%) & 13.3\,s & 4/6 空答或拒绝 \\
+\texttt{A\_v1} 纯文本 RAG & 9.5 (55.9\%) & 25.2\,s & 缺多跳关系断裂 \\
+\texttt{B\_v1} 原图谱问答 & 14.0 (82.4\%) & 41.7\,s & 旧 \texttt{snapshot}+深思 \\
+\texttt{C} 双检索基线 & 14.0 (82.4\%) & 26.2\,s & 旧版延迟制约 \\
+\texttt{D} 重推理天花板 & 17.0 (100\%) & 154.6\,s & 不适合现场演示 \\
+\texttt{Codex E}（全 6 题） & 10.5 (61.8\%) & 230.1\,s & 2 题工具封装异常 \\
+\texttt{Codex E}（有效 4 题） & 10.5/11 & 262.6\,s & 95.5\%，百万 Token \\
+\texttt{B\_v2\_fast\_low} & 17.0 (100\%) & 7.64\,s & 276 条回执引文 \\
+\texttt{B\_v2\_fast\_nothink} & \textbf{17.0 (100\%)} & \textbf{3.40\,s} & 271 条全过核验 \\
+\bottomrule
+\end{tabularx}
+\caption{公共 6 题 Pareto 寻优与 Codex CLI 双口径审计。}
+\label{tab:pareto}
+\end{table}
+
+在全新 8 道未见题 \texttt{U1–U8}（满分 22）上，单轮图谱 \texttt{B\_v2\_fast} 取得 \textbf{20.0/22（90.9\%）}，较同模型纯文本 \texttt{A\_v2}（14.0/22，63.6\%）提升 +27.3\,pp，尤其在 \texttt{U2}（\texttt{Decision -[ABOUT]-> Issue} 防止漏掉维护者驳回理由，3.0 vs 0.0）与 \texttt{U3/U4}（\texttt{MergedAs -> Commit -> Touches -> File} 精准改动清单）优势突出；混合 8 题中位耗时 2.98\,s，剔除 \texttt{U5/U8} 缓存命中后未命中缓存 6 题中位为 \textbf{3.26\,s}（\texttt{B\_v2\_fast} 16/18 vs \texttt{A\_v2} 10/18 @ 2.85\,s）。\texttt{U6}（仅得 1.0/3）审计定位为评测期 \texttt{RELEASE\_MEMBERSHIP} 正则漏匹配“正式 GitHub Release”导致误路由至 \texttt{change}，评测后已修复并通过离线回归，报告仍保留原冻结分。
+
+\subsection{10× 规模扩展、时序增量、Blinker 迁移与拒答矩阵}
+\label{sec:exp_scale}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.93\textwidth]{figures/fig5_generalization_evolution.png}
+  \caption{系统扩展性与跨仓迁移实证（\texttt{fig5}）。A：\texttt{1×/5×/10×} 克隆压测（40,670 实体 / 116,740 关系下 \texttt{cypher\_subgraph} P50 提速 7.80×）；B：\texttt{T1→T2→T3} 时序增量写入（\texttt{apply\_delta} 2.60\,s vs 全量 3.09\,s，1.19× 且整库指纹一致）；C：零改代码迁移 \texttt{pallets-eco/blinker}（单轮 9/13 → 12/13，Stage 3 8 题 17.5/18）。}
+  \label{fig:scale}
+\end{figure*}
+
+如图~\ref{fig:scale} 与表~\ref{tab:scale}、表~\ref{tab:refusal} 所示，存储与跨仓验证包括三项核心结果：（1）\textbf{\texttt{1×/5×/10×} 克隆压测}：当规模扩至 10×（40,670 实体 / 116,740 关系 / 74,170 来源）时，全量 \texttt{snapshot} P50 耗时暴涨 11.16× 至 23,515.6\,ms（P95 31,421.5\,ms），而按需 \texttt{cypher\_subgraph} P50 仅为 \textbf{3,015.6\,ms}（P95 6,324.9\,ms），P50 提速 \textbf{7.80×}（P95 4.97×），且 \texttt{1×} 下 6/6 查询路径数完全等价；（2）\textbf{\texttt{T1→T2→T3} 时序增量演化}：沿 \texttt{2018-10-31}（T1）、\texttt{2021-05-31}（T2）演进至全历史（T3），\texttt{apply\_delta} 写入耗时 \textbf{2.60\,s}，较全量重建（3.09\,s）提速 \textbf{1.19×}，整库密码学指纹 100\% 一致（\texttt{fingerprint\_equal=true}），且 \texttt{PR\#152}/\texttt{2.2.0}/\texttt{PR\#372} 三项跨期探针零泄漏（说明：1.19× 仅覆盖准备就绪后的 Neo4j 写入阶段）；（3）\textbf{Blinker 零代码迁移与诚实拒答}：在未修改任何业务源码下建图成功并捕获 5 条官方 \texttt{Closes}，单轮盲测 \texttt{BL1–BL6} 达 12/13（纯文本 9/13，混合 1.48\,s / 未命中缓存 3 题 3.33\,s；\texttt{BL3} 同因 \texttt{RELEASE\_MEMBERSHIP} 正则失 1 分已修后复验并保留原分），Stage 3 8 题达 \textbf{17.5/18}。在专项诚实拒答矩阵（表~\ref{tab:refusal}）中，外仓 Flask URL 在 \textbf{0.042\,s}（0 步、0 模型调用）直接返回 \texttt{status=unsupported}；Blinker Redis 假前提在 22.974\,s 内以文件树、\texttt{pyproject.toml} 与 \texttt{base.py} 源码证实不成立（诚实备注：第 5 条引用 \texttt{C5} 片段落至 author 块，主否定结论由 \texttt{C1–C4} 完备支撑）。
+
+\begin{table*}[htbp]
+\centering
+\begin{minipage}[t]{0.48\textwidth}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\linewidth}{L{2.25cm} r r r}
+\toprule
+\textbf{规模 / 切片} & \textbf{全量 (P50)} & \textbf{按需 / Delta} & \textbf{提速} \\
+\midrule
+\texttt{1×} (4k/11.7k/7.4k) & 2,107.4\,ms & 556.2\,ms & 3.79× \\
+\texttt{5×} (20.3k/58.4k) & 11,615.3\,ms & 2,082.5\,ms & 5.58× \\
+\texttt{10×} (40.7k/116.7k) & 23,515.6\,ms & \textbf{3,015.6\,ms} & \textbf{7.80×} \\
+\texttt{T1→T3} 写入 & 3,088.0\,ms & \textbf{2,604.4\,ms} & \textbf{1.19×} \\
+\bottomrule
+\end{tabularx}
+\captionof{table}{Neo4j 5.26 规模扩展与 \texttt{apply\_delta} 对比。}
+\label{tab:scale}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.50\textwidth}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\linewidth}{L{2.35cm} r r Y}
+\toprule
+\textbf{测试项} & \textbf{耗时} & \textbf{得分} & \textbf{状态与核验说明} \\
+\midrule
+\texttt{R\_OUT\_FLASK} & 0.042\,s & 1.0/1 & 0 步/0 调用拦截 \\
+\texttt{R\_FALSE\_BLINKER} & 22.97\,s & 1.0/1 & 6/6 引文否定假前提 \\
+\texttt{stage4/Flask} & 0.212\,s & 合格 & 浏览器端 0 调用拒答 \\
+历史冻结 6 项 & 1.2\,s– & 12.5/13 & \texttt{U8,B4,C5,C6,BL6,F4} \\
+\bottomrule
+\end{tabularx}
+\captionof{table}{诚实拒答矩阵汇总。}
+\label{tab:refusal}
+\end{minipage}
+\end{table*}
+
+\section{现场演示兜底、客观局限与团队分工}
+\label{sec:demo_limitation}
+
+\subsection{四级课堂现场兜底与实机验收边界}
+在 1280×720 Headless Chrome 158 成品验收（287 通过、0 跳过、0 JS 报错）中，在线无编号迁移题首屏 16.681\,s（3 步、8 路径、8 引文、3 调用），离线「只查证据」\texttt{PR\#250} 为 1.423\,s（0 调用，账本 SHA-256 不变），外仓 Flask 拦截 0.212\,s。课堂演示采用四级渐进救场顺序：（1）首选\textbf{「智能图谱查证」}现场接老师新题（配合\textbf{「交互图谱探查（0 费用）」}展示 Blinker 2×3 审计与 \texttt{setup.py} 演化）；（2）网络高延迟时切\textbf{「快速单轮回答」}（3.4\,s 通道）；（3）断网或额度异常时切\textbf{「只查证据（可离线）」}（~1.3\,s 零模型调用直读 Neo4j/SQLite）；（4）本机数据库异常时使用显式标注“预录回放”的冻结回放文件。须诚实说明：Headless 本机验收不等同于教室投屏、字体与校园网已验收，课前须在教室演示机实机走通。
+
+\subsection{客观局限与 5 项冻结失分剖析}
+我们完整保留 Stage 3 冻结记录中的 5 项具体失分供后续演进改进：（1）\textbf{\texttt{B/B1} 自相矛盾}（2.5/3）：核对标签后却写“\texttt{2.1.0} 不在清单”，须增加否定断言一致性校验；（2）\textbf{\texttt{C/C2} 引拟议代码}（2.5/3）：引用了 Issue 拟议片段而非 \texttt{PR\#133} 实际合并补丁；（3）\textbf{\texttt{D/A05/A07/A08} 漏 \texttt{rc2} 边界}：未同时交叉核对 \texttt{2.0.0rc2} 预发布与 \texttt{2.0.0} 正式版（独立复测已修复 \texttt{A07/A08}，\texttt{A05} 仍记 2.5/3）；（4）\textbf{\texttt{E/BL6} 引用错配}（1.5/2）：拒答主结论正确但 \texttt{PR\#23} 错绑发布片段，提示需逐句绑定检查；（5）\textbf{\texttt{F/F2} 漏正文与超时}（2.5/3 vs 文本 0/3）：图谱臂未引用提案正文，而文本臂第 7 步发生 \texttt{ReadTimeout}。此外，10× 压测基于复制图谱、1.19× 仅含写入耗时、21 题与 8 题均属小样本，均不外推为通用显著优势。
+
+\subsection{团队成员分工与组内互评}
+依照课程公开仓库隐私保护规则，公开仓及脱敏版报告仅使用 \texttt{P1–P6} 角色代号（表~\ref{tab:members}），成员真实姓名与 11 位学号仅在本地生成的仓外实名提交版 PDF 中呈现，组内互评保持 \texttt{待组内确认}。
+
+\begin{table*}[htbp]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+% __MEMBER_TABLE_START__
+\begin{tabularx}{\textwidth}{L{3.5cm} L{1.8cm} L{2.2cm} Y L{2.1cm}}
+\toprule
+\textbf{角色与模块} & \textbf{姓名} & \textbf{学号} & \textbf{阶段核心职责} & \textbf{组内互评} \\
+\midrule
+P1 数据与集成 & 待填报 & 待填报 & URL 作业与范围计划（来源冻结 / 公共契约 / 联调） & 待组内确认 \\
+P2 图谱与查询 & 待填报 & 待填报 & Neo4j 导入与检索（关系路径 / QueryResult / 出处） & 待组内确认 \\
+P3 代码与演化 & 待填报 & 待填报 & Git / AST 静态分析（提交、文件、函数与版本关系） & 待组内确认 \\
+\textbf{P4 方案、采集与模型（汇报人）} & \textbf{待填报} & \textbf{待填报} & \textbf{前期调研 / 架构 / 独立原型（采集器 / 抽取 / 统一回答器）} & \textbf{待组内确认} \\
+P5 原型与展示 & 待填报 & 待填报 & Streamlit 页面（状态、证据展示与课程汇报） & 待组内确认 \\
+P6 参考与实验 & 待填报 & 待填报 & 独立参考与评审（测试隔离 / A-B 评测 / 统计） & 待组内确认 \\
+\bottomrule
+\end{tabularx}
+% __MEMBER_TABLE_END__
+\caption{复旦大学《知识图谱概念与技术》2026 秋第九组成员分工与组内互评表（仓内脱敏版）。}
+\label{tab:members}
+\end{table*}
+
+\bibliography{refs}
+
+\appendix
+\section{历史版本基线隔离与口径追溯表}
+\label{app:history}
+
+为确保全项目多轮演进的实验收据可逐一追溯且严禁跨版混写，表~\ref{tab:history} 汇总各阶段冻结版本与口径边界。
+
+\begin{table}[htbp]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabularx}{\columnwidth}{L{1.85cm} L{2.45cm} Y}
+\toprule
+\textbf{版本（冻结）} & \textbf{主要覆盖资产与题集} & \textbf{口径隔离边界} \\
+\midrule
+\textbf{v1 / v7}\newline (11-16 / 11-21) & 12 题初始基线、v7 冷启动（7.14\,s 导入） & 全量 \texttt{snapshot} 与 \texttt{PROMPT\_V1}；7.32 元独立核算 \\
+\textbf{v2 (v11/v12)}\newline (11-26 / 12-04) & \texttt{orig30/heldout20}、Pareto 6Q、Codex E、\texttt{U1–U8}、10×、\texttt{T1→T3}、Blinker 6Q、5Q & 单轮 \texttt{cypher\_subgraph} 峰值；保留 \texttt{U6}/\texttt{BL3} 原分不回写 \\
+\textbf{v12.2}\newline (12-05 留档) & 前置 \texttt{expand.py} 与实名历史包 & 仓外历史实名留档，不与 v13 混算 \\
+\textbf{Stage 2}\newline (\texttt{361c2c65}) & 首次多轮 54 首答（A+D 17 题 39/45 vs 41.5/45） & 暴露 6 类接口缺陷；3.93 元独立记账 \\
+\textbf{Stage 3 / v13}\newline (\texttt{7394335d}) & 62 首答（21 题 55/57 vs 52/57）、Group G 24.0/24、Action 2、287 通过 & 当前主线：3.03 元 (S3) + 3.82 元 (A2) + 0.38 元 (5路) 各自独立 \\
+\bottomrule
+\end{tabularx}
+\caption{HistoryKG 各冻结版本基线隔离与收据追溯总表。}
+\label{tab:history}
+\end{table}
+
+\end{document}
