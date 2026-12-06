@@ -99,21 +99,20 @@ def _apply_realname_tex(
 ) -> str:
     escaped_note = _latex_escape(peer_review_note)
     author_entries = []
+    presenter_name = ""
     for idx, member in enumerate(members):
         name = _latex_escape(member["name"])
         sid = _latex_escape(member["student_id"])
-        is_presenter = FIXED_ROLES[idx][2]
-        entry = f"{name}（{sid}）"
-        if is_presenter:
-            entry = rf"\textbf{{{entry}，汇报人}}"
-        author_entries.append(entry)
+        author_entries.append(f"{name}（{sid}）")
+        if FIXED_ROLES[idx][2]:
+            presenter_name = name
 
     author_block = (
         "\\author{\n"
         "  复旦大学《知识图谱概念与技术》2026 秋第九组（课程实名提交版）\\\\\n"
         f"  {author_entries[0]} \\quad {author_entries[1]} \\quad {author_entries[2]} \\\\\n"
         f"  {author_entries[3]} \\quad {author_entries[4]} \\quad {author_entries[5]} \\\\\n"
-        "  \\texttt{https://github.com/Charlie-Yong/HistoryKG}\n"
+        f"  课堂汇报人：{presenter_name} \\qquad \\texttt{{https://github.com/Charlie-Yong/HistoryKG}}\n"
         "}"
     )
     updated = _replace_marked_block(
@@ -125,16 +124,10 @@ def _apply_realname_tex(
 
     rows = []
     for idx, member in enumerate(members):
-        role_label, duty, is_presenter = FIXED_ROLES[idx]
+        role_label, duty, _ = FIXED_ROLES[idx]
         name = _latex_escape(member["name"])
         sid = _latex_escape(member["student_id"])
-        if is_presenter:
-            rows.append(
-                rf"\textbf{{{role_label}}} & \textbf{{{name}}} & \textbf{{{sid}}} & "
-                rf"\textbf{{{duty}}} & \textbf{{{escaped_note}}} \\"
-            )
-        else:
-            rows.append(f"{role_label} & {name} & {sid} & {duty} & {escaped_note} \\\\")
+        rows.append(f"{role_label} & {name} & {sid} & {duty} & {escaped_note} \\\\")
 
     table_block = (
         "\\begin{tabularx}{\\textwidth}{L{3.5cm} L{1.8cm} L{2.2cm} Y L{2.1cm}}\n"
