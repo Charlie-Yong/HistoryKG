@@ -95,6 +95,30 @@ def test_multistep_agent_corrects_search_and_reads_graph_and_patch(toolbox, tmp_
     assert record["quote"] == source["text"][record["start"]:record["end"]]
 
 
+def test_both_agents_can_cite_the_same_graphql_passage(frozen_agent_data, tmp_path):
+    def lookup(state):
+        assert "graphql" in state["inventory_scopes"]
+        return tools(("list_project_inventory", {"scope": "graphql", "pattern": "Issue#4"}))
+
+    def cite(state):
+        part = state["history"][-1]["results"][0]["items"][0]["passage"]
+        closers = json.loads(part["quote"])["closedByPullRequestsReferences"]
+        assert closers["nodes"][0]["number"] == 7
+        final = answer(part["passage_id"])
+        final["claims"][0]["text"] = "Issue #4 的官方关闭记录列出了 PR #7。"
+        return final
+
+    citations = []
+    for arm in ("text_agent", "kg_agent"):
+        toolbox = make_toolbox(frozen_agent_data, arm)
+        result, _ = run(toolbox, tmp_path / arm, iter([lookup, cite]))
+        assert result["status"] == "ok"
+        eid, = result["claims"][0]["evidence_ids"]
+        proof = next(row for row in result["evidence"] if row["evidence_id"] == eid)
+        citations.append((eid, proof["source_id"], proof["start"], proof["end"], proof["quote"]))
+    assert citations[0] == citations[1]
+
+
 def test_agent_repairs_invalid_number_once(toolbox, tmp_path):
     def corrected(state):
         assert "99999" in state["validation_feedback"]

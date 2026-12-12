@@ -1042,7 +1042,9 @@ def test_real_answerer_default_root_and_final_context_budget(sample, graph_confi
                     "filters": {"answer_mode": "deep"}},
                    config=graph_config)
     assert result.status == "ok", result
-    assert Path(seen["output_directory"]).is_relative_to(root / "llm")
+    directory = Path(seen["output_directory"])
+    assert directory.parent.name == "answer"
+    assert directory.parents[2].samefile(root / "llm")
     audit = json.loads((Path(result.model_extra["artifacts"]["query_run"]) /
                         "retrieval.json").read_text(encoding="utf-8"))
     final = audit["answer"]["context"]

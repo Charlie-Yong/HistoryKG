@@ -420,12 +420,15 @@ def _stage(job, directory, config):
 
 
 def query_config(config: dict) -> dict:
+    graph = dict(config.get("graph", {}))
+    if port := os.getenv("HISTORYKG_DEMO_BOLT_PORT"):
+        graph["neo4j_uri"] = f"bolt://127.0.0.1:{int(port)}"
     return {
         "database_url": config.get("database_url"),
         "answer": config.get("answer", config.get("model", {})),
         "agent": config.get("agent", {}),
         "budget": config.get("budget", {}),
-        **config.get("graph", {}),
+        **graph,
     }
 
 

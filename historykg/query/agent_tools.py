@@ -59,6 +59,13 @@ def _pr_sort_key(entity):
     return (str(props.get("merged_at") or ""), int(number) if isinstance(number, int) else -1)
 
 
+def _official_graphql(source):
+    meta = source.get("api_metadata") or {}
+    return (source["kind"] == "api_response" and source["trust_tier"] == "authoritative"
+            and source["url"] == meta.get("endpoint") == "https://api.github.com/graphql"
+            and meta.get("method") == "POST" and meta.get("response_status") == 200)
+
+
 def _dedupe_passages(passages, limit=None):
     seen, result = set(), []
     for part in passages:
@@ -752,7 +759,9 @@ class GraphToolbox:
             source = sources[evidence["source_id"]]
             start, end = evidence["start"], evidence["end"]
             endpoint = (source.get("api_metadata") or {}).get("endpoint", source["url"])
-            if kind == "Closes" and endpoint == "https://api.github.com/graphql":
+            if kind == "Closes" and "https://api.github.com/graphql" in (endpoint, source["url"]):
+                if not _official_graphql(source):
+                    continue
                 for data, lo, hi in array_objects(evidence["quote"]):
                     if graphql_issue_closed_by(data, self.repo, right["properties"]["number"],
                                                left["properties"]["number"]):
@@ -898,6 +907,80 @@ class GraphToolbox:
             if e["type"] == "Release"
         ]
         return resolved[0] if resolved else None
+
+    def _closure_audit(self, entity, offset):
+        # Count unique PR/Issue pairs before paging. Keep both edge types on one page.
+        edges = self._relations(types=["Closes", "ClaimsToClose"])
+        ids = sorted({e[k] for e in edges for k in ("from_id", "to_id")})
+        nodes = {e["id"]: e for e in self._entities(ids=ids)} if ids else {}
+        pairs = defaultdict(dict)
+        for edge in edges:
+            left, right = edge["from_id"], edge["to_id"]
+            if left in nodes and right in nodes:
+                pairs[left, right][edge["type"]] = edge
+
+        official = {pair for pair, kinds in pairs.items() if "Closes" in kinds}
+        claims = {pair for pair, kinds in pairs.items() if "ClaimsToClose" in kinds}
+        has_data = bool(official) or any(
+            isinstance((obj.get("closedByPullRequestsReferences") or {}).get("nodes"), list)
+            for _, obj, _, _ in self._graphql_issues()
+        )
+        numbers = {key: node["properties"]["number"] for key, node in nodes.items()}
+        statuses = {pr: self._status(("PR", numbers[pr])) for pr in {p[0] for p in pairs}}
+        ordered = sorted(pairs, key=lambda p: (numbers[p[0]], numbers[p[1]]))
+        # A pair contributes at most two edges and two nodes to the canvas.
+        limit = 12
+        page, next_offset = self._aggregate_page(ordered, offset, limit)
+        page_edges = [pairs[p][kind] for kind in ("Closes", "ClaimsToClose")
+                      for p in page if kind in pairs[p]]
+        pair_nodes = {key: nodes[key] for pair in page for key in pair}
+
+        evidence_ids = sorted({
+            eid for e in page_edges for eid in e.get("evidence_ids") or []
+        })
+        ev_records = (
+            [item for item in self.graph["evidence"] if item["evidence_id"] in evidence_ids]
+            if isinstance(self.graph, dict)
+            else self.graph.fetch_evidence(self.dataset_id, evidence_ids)
+        ) if evidence_ids else []
+        src_ids = sorted({item["source_id"] for item in ev_records})
+        srcs = {s["source_id"]: s for s in self._sources(ids=src_ids)} if src_ids else {}
+        for item in ev_records:
+            src = srcs.get(item["source_id"])
+            if (src and 0 <= item["start"] < item["end"] <= len(src["text"])
+                    and src["text"][item["start"]:item["end"]] == item["quote"]):
+                self.path_evidence[item["evidence_id"]] = {
+                    **item, "url": src["url"], "author": src["author"],
+                    "time": src["occurred_at"], "text_sha256": src["text_sha256"],
+                }
+
+        def link_rows(kind):
+            return [
+                {"pr": _ref(nodes[pr]), "issue": _ref(nodes[issue]), "edge_type": kind,
+                 "evidence_level": EDGE_SOURCES[kind],
+                 "merged": statuses[pr].get("merged"), "state": statuses[pr].get("state")}
+                for pr, issue in page if kind in pairs[pr, issue]
+            ]
+
+        passages = []
+        for edge in page_edges:
+            passages.extend(self._edge_passages(edge, pair_nodes, srcs))
+        for pr in dict.fromkeys(left for left, _ in page):
+            passages.extend(self._status_passages(("PR", numbers[pr])))
+        return {
+            "view": "aggregate", "entity": _ref(entity),
+            "pair_count": len(pairs), "next_offset": next_offset,
+            "previous_offset": max(0, offset - limit) if offset else None,
+            "has_closure_data": has_data,
+            "official_closes_count": len(official), "claims_to_close_count": len(claims),
+            "claim_only_count": len(claims - official) if has_data else None,
+            "official_only_count": len(official - claims) if has_data else None,
+            "unmerged_claims_count": sum(statuses[pr].get("merged") is False for pr, _ in claims),
+            "unknown_merge_count": sum(statuses[pr].get("merged") is None for pr, _ in claims),
+            "official_closes": link_rows("Closes"), "claims_to_close": link_rows("ClaimsToClose"),
+            **self._graph_view({entity["id"]: entity, **pair_nodes}, page_edges),
+            "passages": _dedupe_passages(passages),
+        }
 
     def _aggregate(self, entity, offset, since_ref=None):
         kind = entity["type"]
@@ -1135,64 +1218,7 @@ class GraphToolbox:
                 "passages": self._pr_passages(page_prs, limit=3, max_passages=8),
             }
         if kind == "Project":
-            close_edges = self._relations(types=["Closes"])
-            claim_edges = self._relations(types=["ClaimsToClose"])
-            pair_ids = sorted({
-                e["from_id"] for e in (*close_edges, *claim_edges)
-            } | {e["to_id"] for e in (*close_edges, *claim_edges)})
-            pair_nodes = {e["id"]: e for e in self._entities(ids=pair_ids)} if pair_ids else {}
-            evidence_ids = sorted({
-                eid for e in (*close_edges, *claim_edges) for eid in e.get("evidence_ids") or []
-            })
-            ev_records = (
-                [item for item in self.graph["evidence"] if item["evidence_id"] in evidence_ids]
-                if isinstance(self.graph, dict)
-                else self.graph.fetch_evidence(self.dataset_id, evidence_ids)
-            ) if evidence_ids else []
-            src_ids = sorted({item["source_id"] for item in ev_records})
-            srcs = {s["source_id"]: s for s in self._sources(ids=src_ids)} if src_ids else {}
-            for item in ev_records:
-                src = srcs.get(item["source_id"])
-                if (src and 0 <= item["start"] < item["end"] <= len(src["text"])
-                        and src["text"][item["start"]:item["end"]] == item["quote"]):
-                    self.path_evidence[item["evidence_id"]] = {
-                        **item, "url": src["url"], "author": src["author"],
-                        "time": src["occurred_at"], "text_sha256": src["text_sha256"],
-                    }
-
-            def link_rows(edges):
-                out = []
-                for edge in edges[:25]:
-                    left, right = pair_nodes.get(edge["from_id"]), pair_nodes.get(edge["to_id"])
-                    if not left or not right:
-                        continue
-                    lref = _ref(left)
-                    key = _thread_ref(lref)
-                    official = self._status(key) if key else {}
-                    out.append({
-                        "pr": lref, "issue": _ref(right), "edge_type": edge["type"],
-                        "evidence_level": EDGE_SOURCES[edge["type"]],
-                        "merged": official.get("merged"), "state": official.get("state"),
-                    })
-                return out
-
-            passages = []
-            for edge in (*close_edges[:10], *claim_edges[:10]):
-                passages.extend(self._edge_passages(edge, pair_nodes, srcs))
-            for edge in (*close_edges[:10], *claim_edges[:10]):
-                left = pair_nodes.get(edge["from_id"])
-                if left and (key := _thread_ref(_ref(left))):
-                    passages.extend(self._status_passages(key))
-            return {
-                "view": "aggregate", "entity": _ref(entity),
-                "official_closes_count": len(close_edges),
-                "claims_to_close_count": len(claim_edges),
-                "official_closes": link_rows(close_edges),
-                "claims_to_close": link_rows(claim_edges),
-                **self._graph_view({entity["id"]: entity, **pair_nodes},
-                                   [*close_edges, *claim_edges]),
-                "passages": _dedupe_passages(passages, limit=18),
-            }
+            return self._closure_audit(entity, offset)
         paths = self._path_page(entity, 1, 0, 50)
         node_ids = sorted({identity for path in paths for identity in path["entity_ids"]})
         nodes = {e["id"]: e for e in self._entities(ids=node_ids)} if node_ids else {}
@@ -1728,12 +1754,42 @@ class GraphToolbox:
                     return source, stdout.split("\0")[:-1]
         return None
 
+    def _graphql_issues(self):
+        sources = self._sources(urls=["https://api.github.com/graphql"])
+        for source in sorted(sources, key=lambda s: s["source_id"]):
+            if not _official_graphql(source):
+                continue
+            for obj, start, end in array_objects(source["text"]):
+                owner = (obj.get("repository") or {}).get("nameWithOwner")
+                if (obj.get("__typename") == "Issue" and owner
+                        and owner.casefold() == self.repo.casefold()):
+                    yield source, obj, start, end
+
     @validate_call(config=ConfigDict(strict=True))
     def list_project_inventory(self, scope: str, pattern: str | None = None, offset: int = 0):
         if offset < 0:
             raise ValueError("offset 必须非负")
         if pattern == "*":
             pattern = None
+        if scope == "graphql":
+            # Both arms can inspect the same raw API records without any graph edge lookup.
+            issue = re.fullmatch(r"issue\s*#(\d+)", (pattern or "").strip(), re.I)
+            rows = []
+            for source, obj, start, end in self._graphql_issues():
+                if issue and obj.get("number") != int(issue[1]):
+                    continue
+                if (not issue and pattern
+                        and pattern.casefold() not in source["text"][start:end].casefold()):
+                    continue
+                rows.append((source, start, end))
+            page = rows[offset:offset + 10]
+            return {
+                "items": [{"passage": self._passage(s, lo, hi, evidence_role="graphql_issue")}
+                          for s, lo, hi in page],
+                "scope": scope, "match_count": len(rows), "complete": False,
+                "next_offset": offset + 10 if len(rows) > offset + 10 else None,
+                "coverage": "仅限冻结 GraphQL 响应，缺失关联不能证明未关闭。",
+            }
         if scope == "releases":
             releases = sorted(self._releases.values(), key=lambda entry: (
                 entry[0].get("published_at") or entry[0].get("created_at") or "",

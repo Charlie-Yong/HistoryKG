@@ -131,64 +131,70 @@ def _show_overview(dataset_id: str, overview: dict):
 
 
 def _show_project_audit(dataset_id: str, repo: str):
-    data = _cached_explore(dataset_id, entity_ref="Project")
-    item = data["item"]
-    official = item.get("official_closes") or []
-    claims = item.get("claims_to_close") or []
-    unmerged_claims = [row for row in claims if row.get("merged") is False]
-    official_pairs = {(row["pr"], row["issue"]) for row in official}
-    claim_pairs = {(row["pr"], row["issue"]) for row in claims}
-    claim_only = sorted(claim_pairs - official_pairs)
-    official_only = sorted(official_pairs - claim_pairs)
+    offset_key = f"{dataset_id}-closure-offset"
+    offset = st.session_state.get(offset_key, 0)
+    item = _cached_explore(dataset_id, entity_ref="Project", offset=offset)["item"]
+    available = item["has_closure_data"]
+    total = item["pair_count"]
+    prev, following = item["previous_offset"], item["next_offset"]
 
     c1, c2, c3, c4 = st.columns(4, gap="small")
-    c1.metric("官方 Closes（GraphQL）", f"{item.get('official_closes_count', 0)} 对")
-    c2.metric("文本声称 ClaimsToClose", f"{item.get('claims_to_close_count', 0)} 对")
-    c3.metric("仅文本声称 / 仅官方绑定", f"{len(claim_only)} / {len(official_only)}")
-    c4.metric("未合并却自称关闭", f"{len(unmerged_claims)} 对")
-
-    st.caption(
-        "蓝实线为 GitHub GraphQL 官方确认的 `Closes` 边；橙虚线为 PR/Issue 文本正则抽取的 "
-        "`ClaimsToClose` 边。双弧并排说明“文本声称与官方一致”，单条虚线则需警惕未合并或未生效。"
+    c1.metric("官方关闭关联", f"{item['official_closes_count']} 对" if available else "无采集记录")
+    c2.metric("文本声称 ClaimsToClose", f"{item['claims_to_close_count']} 对")
+    difference = (
+        f"{item['claim_only_count']} / {item['official_only_count']}" if available else "未比较"
     )
+    c3.metric("仅文本声称 / 仅官方绑定", difference)
+    c4.metric("未合并却自称关闭", f"{item['unmerged_claims_count']} 对")
+
+    if not available:
+        st.info("冻结数据中没有可用的官方关闭记录，无法判断正文声称是否生效。")
+    if item["unknown_merge_count"]:
+        st.caption(f"另有 {item['unknown_merge_count']} 对声称缺少合并状态，未计入未合并数。")
+    st.caption(
+        "统计覆盖整个冻结图谱，按 PR 与 Issue 配对计数。蓝实线表示官方记录，"
+        "橙虚线表示文本声称。仅有文本声称时，不能据此断定 Issue 未关闭。"
+    )
+    if not total:
+        st.info("当前图谱没有可展示的关闭关联或文本声称。")
+        return
+
+    def select_offset(value):
+        st.session_state[offset_key] = value
+
+    end = following if following is not None else total
+    if prev is not None or following is not None:
+        back, position, forward = st.columns([1, 3, 1], vertical_alignment="center")
+        back.button("上一页", key=f"{offset_key}-prev", disabled=prev is None,
+                    on_click=select_offset, args=(prev,))
+        position.caption(f"图谱与明细展示第 {offset + 1}–{end} 对，共 {total} 对")
+        forward.button("下一页", key=f"{offset_key}-next", disabled=following is None,
+                       on_click=select_offset, args=(following,))
+
     _render_subgraph_from_item(
-        item,
-        title=f"{repo} · 全仓官方 Closes vs 文本 ClaimsToClose 审计图谱",
+        item, title=f"{repo} · 官方与文本关闭关联（第 {offset + 1}–{end} 对，共 {total} 对）",
         height=520,
     )
-
-    col_a, col_b = st.columns(2, gap="medium")
-    with col_a, st.container(border=True):
-        st.subheader(f"官方 GraphQL `Closes`（{len(official)}）")
-        if official:
+    left, right = st.columns(2, gap="medium")
+    for column, label, rows in (
+        (left, "官方关闭 Closes", item["official_closes"]),
+        (right, "文本声称 ClaimsToClose", item["claims_to_close"]),
+    ):
+        with column, st.container(border=True):
+            st.subheader(f"{label}（本页 {len(rows)} 对）")
+            if not rows:
+                st.caption("本页无此类记录。" if available else "未采集到官方关闭数据。")
+                continue
             st.table([
                 {
                     "PR": row["pr"],
                     "Issue": row["issue"],
-                    "已合并": "是" if row.get("merged") else "否"
-                    if row.get("merged") is not None else "未知",
+                    "已合并": {True: "是", False: "否"}.get(row.get("merged"), "未知"),
                     "状态": row.get("state") or "-",
                 }
-                for row in official
+                for row in rows
             ])
-        else:
-            st.caption("该仓当前无 GraphQL 官方 Closes 边。")
-    with col_b, st.container(border=True):
-        st.subheader(f"文本正则 `ClaimsToClose`（{len(claims)}）")
-        if claims:
-            st.table([
-                {
-                    "PR": row["pr"],
-                    "Issue": row["issue"],
-                    "已合并": "是" if row.get("merged") else "否"
-                    if row.get("merged") is not None else "未知",
-                    "状态": row.get("state") or "-",
-                }
-                for row in claims
-            ])
-        else:
-            st.caption("该仓当前无文本 ClaimsToClose 边。")
-    _render_passages(item.get("passages") or [], heading="GraphQL 官方证据与 PR 状态原文")
+    _render_passages(item.get("passages") or [], heading="本页关闭关联与 PR 状态原文")
 
 
 def _show_release_delta(dataset_id: str, overview: dict):

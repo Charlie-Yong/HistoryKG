@@ -750,6 +750,9 @@ def test_workspace_explorer_runs_zero_llm_overview_and_project_audit(tmp_path, m
                 "dataset_id": dataset_id, "repo": "pallets-eco/blinker", "mode": "aggregate",
                 "item": {
                     "view": "aggregate", "entity": "Project:pallets-eco/blinker",
+                    "pair_count": 2, "previous_offset": None, "next_offset": None,
+                    "has_closure_data": True, "claim_only_count": 1, "official_only_count": 1,
+                    "unmerged_claims_count": 1, "unknown_merge_count": 0,
                     "official_closes_count": 1, "claims_to_close_count": 1,
                     "official_closes": [{"pr": "PR#141", "issue": "Issue#128",
                                          "merged": True, "state": "closed"}],
@@ -793,9 +796,49 @@ def test_workspace_explorer_runs_zero_llm_overview_and_project_audit(tmp_path, m
         page.run()
         assert not page.exception
         audit_metrics = {item.label: item.value for item in page.metric}
-        assert audit_metrics["官方 Closes（GraphQL）"] == "1 对"
+        assert audit_metrics["官方关闭关联"] == "1 对"
+        assert audit_metrics["仅文本声称 / 仅官方绑定"] == "1 / 1"
         assert audit_metrics["未合并却自称关闭"] == "1 对"
         assert explore.call_count >= 2
+
+
+def test_audit_paging_keeps_totals_and_marks_missing_data():
+    def explore(dataset_id, entity_ref, offset):
+        assert entity_ref == "Project"
+        rows = [
+            {"pr": f"PR#{i}", "issue": f"Issue#{i + 100}", "merged": i > 17}
+            for i in range(offset + 1, min(offset + 12, 32) + 1)
+        ]
+        return {"item": {
+            "pair_count": 32, "previous_offset": offset - 12 if offset else None,
+            "next_offset": offset + 12 if offset + 12 < 32 else None,
+            "has_closure_data": False, "official_closes_count": 0, "claims_to_close_count": 32,
+            "unmerged_claims_count": 17, "unknown_merge_count": 0,
+            "official_closes": [], "claims_to_close": rows,
+        }}
+
+    script = "from app.explorer import _show_project_audit\n_show_project_audit('test', 'a/b')"
+    with (patch("app.explorer._cached_explore", side_effect=explore),
+          patch("app.backend.ask") as ask):
+        page = AppTest.from_string(script).run()
+        for offset, action in [(0, "next"), (12, "next"), (24, "prev"), (12, None)]:
+            assert not page.exception
+            metrics = {item.label: item.value for item in page.metric}
+            assert metrics["官方关闭关联"] == "无采集记录"
+            assert metrics["仅文本声称 / 仅官方绑定"] == "未比较"
+            assert metrics["未合并却自称关闭"] == "17 对"
+            assert metrics["文本声称 ClaimsToClose"] == "32 对"
+            assert list(page.table[0].value["PR"]) == [
+                f"PR#{i}" for i in range(offset + 1, min(offset + 12, 32) + 1)
+            ]
+            back, forward = page.button
+            assert back.disabled == (offset == 0)
+            assert forward.disabled == (offset == 24)
+            if action == "prev":
+                back.click().run()
+            elif action == "next":
+                forward.click().run()
+        ask.assert_not_called()
 
 
 def test_ab_comparison_runs_both_kg_and_text_arms():

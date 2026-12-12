@@ -201,7 +201,10 @@ def test_private_roots_and_configuration_change_cache_identity(tmp_path):
     with pytest.raises(ValueError, match="生产任务"):
         prepared(tmp_path, task="extract", output_root=tmp_path / "private_test")
     private = prepared(tmp_path, task="judge", output_root=tmp_path / "private_test")
-    assert Path(private["output_directory"]).is_relative_to(tmp_path / "private_test")
+    # Windows can represent the same physical directory with an extended path prefix.
+    directory = Path(private["output_directory"])
+    assert directory.parent.name == "judge"
+    assert directory.parents[2].samefile(tmp_path / "private_test")
     a = prepared(tmp_path)
     b = prepared(tmp_path, config={"thinking": "enabled", "max_output_tokens": 30})
     c = prepared(tmp_path, dataset_id="data2")
@@ -253,6 +256,23 @@ def test_four_tasks_use_isolated_gateway_records(tmp_path, monkeypatch, task):
     )
     assert result["status"] == "ok"
     assert (Path(req["output_directory"]) / "attempts/0/response.json").is_file()
+
+
+def test_deep_unicode_gateway_cache_round_trip(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "offline-test")
+    root = tmp_path / ("深层缓存" * 16) / ("模型记录" * 15)
+    calls = []
+
+    def handler(request):
+        calls.append(request.content)
+        return response({"ok": True})
+
+    for cached in (False, True):
+        req = prepared(tmp_path, output_root=root)
+        result = run_request(req, budget=budget(tmp_path), transport=httpx.MockTransport(handler))
+        assert result["status"] == "ok" and result["cache_hit"] is cached
+        assert (Path(req["output_directory"]) / "attempts/0/response.json").is_file()
+    assert len(calls) == 1
 
 
 def test_final_context_clips_at_complete_boundary_with_real_offsets():

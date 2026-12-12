@@ -89,11 +89,20 @@ def test_final_requires_existing_and_tracked_pdf_report(tmp_path):
         inspect_report_pdf(report, require_exists=True, require_tracked=True, root=tmp_path)
 
 
+@pytest.mark.skipif(
+    not (Path(__file__).resolve().parents[1] / ".git").exists(),
+    reason="Git tracking of the legacy release files requires a checkout",
+)
+def test_final_artifacts_are_git_tracked():
+    assert presentation_for_status("final", None)["path"] == DEFAULT_FINAL_PPT.as_posix()
+    assert report_for_status("final", None)["path"] == DEFAULT_REPORT_PDF.as_posix()
+
+
 def test_final_candidate_and_final_status_validation():
     assert presentation_for_status("final_candidate", None) is None
-    assert presentation_for_status("final", None)["path"] == DEFAULT_FINAL_PPT.as_posix()
     assert report_for_status("final_candidate", None) is None
-    assert report_for_status("final", None)["path"] == DEFAULT_REPORT_PDF.as_posix()
+    assert presentation_for_status("final_candidate", DEFAULT_FINAL_PPT)["bytes"] > 0
+    assert report_for_status("final_candidate", DEFAULT_REPORT_PDF)["bytes"] > 0
     with pytest.raises(ValueError, match="未知包状态"):
         presentation_for_status("submitted", None)
     with pytest.raises(ValueError, match="未知包状态"):

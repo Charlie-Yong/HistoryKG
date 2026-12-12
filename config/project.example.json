@@ -5,6 +5,7 @@
   "model": {
     "provider": "deepseek",
     "model_id": "deepseek-flash",
+    "prompt_version": "v2",
     "thinking": "disabled",
     "max_output_tokens": 4096,
     "max_retries": 2,
