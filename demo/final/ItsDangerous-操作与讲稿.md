@@ -14,7 +14,7 @@
 | 2:50–4:00 | 请听众在列表里另选文件和问题。备用例为 `tests/test_cli.py` 的合并记录，应查到 #6095。查不到时说清样本覆盖，不能断言整个仓库没有对应记录。 |
 | 4:00–5:00 | 切到修订版 PPT 第 2 页，沿用下文“一胜一平”。明确八题得分来自历史双仓实验，刚才现场展示的是零模型调用的 Flask 查询。 |
 
-下面的一至四节只适用于备有相应数据的双仓工作台。
+下面以双仓工作台为例。课程单仓包按方式 B 启动，只演示 ItsDangerous。
 
 ## 一、演示机启动方式
 
@@ -29,51 +29,9 @@ python -m tools.launch_demo --port 8517
 
 检查预检输出里有两个数据集。缺少 Blinker 时只加载主仓。自动发现失败可用 `--java-home` 与 `--neo4j-home` 指定安装目录。启动器会为中文路径建立英文别名，Windows 上使用目录联接。复用运行中的服务前会检查 Bolt 连接。打开 `http://127.0.0.1:8517`，先用「只查证据（可离线）」检查原文，现场使用生成模式还需独立配置模型与预算。
 
-### 方式 B：从课程压缩包冷启动（解压后无仓库环境备用）
+### 方式 B　从课程 ZIP 启动 ItsDangerous 单仓
 
-解压课程交付 ZIP 并以解压根目录为当前目录：
-
-1. **首次安装依赖（只在演示机做一次）**：
-
-```bash
-python3.11 -m venv .venv
-(cd source && ../.venv/bin/python -m pip install -r requirements.txt)
-```
-
-Windows PowerShell 下对应执行：
-
-```powershell
-py -3.11 -m venv .venv
-Push-Location source
-try {
-  ..\.venv\Scripts\python.exe -m pip install -r requirements.txt
-} finally {
-  Pop-Location
-}
-```
-
-2. **启动本地 Neo4j 5.26**（默认 `bolt://127.0.0.1:7687`），并用 `cypher-shell -a bolt://127.0.0.1:7687 "RETURN 1"` 确认连通。
-
-3. **拉起双仓冻结工作台**：
-
-```bash
-PYTHONPATH=source .venv/bin/python -m tools.serve_frozen frozen --extra-dataset <blinker冻结目录> --config materials/itsdangerous.example.json --port 8517
-```
-
-如仅演示主仓 `ItsDangerous`，省略 `--extra-dataset` 即可：
-
-```bash
-PYTHONPATH=source .venv/bin/python -m tools.serve_frozen frozen --config materials/itsdangerous.example.json --port 8517
-```
-
-Windows PowerShell 对应两行：
-
-```powershell
-$env:PYTHONPATH = 'source'
-.\.venv\Scripts\python.exe -m tools.serve_frozen frozen --config materials/itsdangerous.example.json --port 8517
-```
-
----
+按解压根目录的 README 安装依赖，运行单仓工作台或打开六题录制回放。仓内可查[同一份随包说明](HistoryKG-随包说明.md)。现场新题仅能查 ItsDangerous。演示 Blinker 需按方式 A 备齐双仓数据，Flask 示例使用上方公开仓库路线。
 
 ## 二、五分钟课堂演示
 
@@ -116,13 +74,13 @@ $env:PYTHONPATH = 'source'
 | **第 3 档** | 本地 Neo4j 或端口异常 | 切 **6 题录制回放**（见下方命令） | 秒级静态回放 · 0 次模型调用 | **必须口头明确声明**：“这是课前录制的真实案例，不是现场查新题” |
 | **第 4 档** | 演示机/投影完全故障 | 停在 **证据边界**，切 PPT 第 3 页口述 | — | 只讲冻结证据已核实的内容，绝不用常识替补结论 |
 
-**第 3 档录制回放启动命令**（解压包内或仓库内备用）：
+**第 3 档录制回放启动命令**（在课程 ZIP 解压根目录执行）：
 
 ```bash
 HISTORYKG_REPLAY_FILE=materials/itsdangerous-replay.json PYTHONPATH=source .venv/bin/streamlit run source/app/main.py --server.address 127.0.0.1 --server.port 8517
 ```
 
-在仓库根目录直接用 `local/` 回放文件时：
+在仓库根目录直接用 `../local/` 回放文件时：
 
 ```bash
 HISTORYKG_REPLAY_FILE=../local/itsdangerous-replay.json .venv/bin/streamlit run app/main.py --server.address 127.0.0.1 --server.port 8517

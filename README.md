@@ -16,6 +16,8 @@ python -m streamlit run app/public_demo.py --server.address 127.0.0.1 --browser.
 
 第二条命令核对两包共 333 和 741 条证据的原文区间，从 `src/flask/testing.py` 找到 [PR #6096](https://github.com/pallets/flask/pull/6096) 和合并提交 `05e9c6bd`。第三条命令打开交互页面，可换成 `tests/test_cli.py` 查 PR，或选 `src/flask/globals.py` 查导入方。图和原文均取自 Flask 扩展包，外部链接仅供联网复核。该页面用内存图和 SQLite 支持三类文件问题，不提供自由文本生成或双仓切换。
 
+拿到 ItsDangerous 课程 ZIP 时，从解压根目录的 [README](demo/final/HistoryKG-随包说明.md) 启动单仓工作台。脱敏打包默认收录修订版 PPTX 和 PDF，包内沿用原文件名。现场查新题需要 Neo4j，六题录制回放可独立打开。
+
 复查历史切片可运行 `python -m pytest -q tests/test_temporal_slice.py`。详见[修订与验收记录](docs/revision-checks.md)和[新对照实验设计](evaluation/equal-access-v1/README.md)。
 
 复用双仓实验数据前，运行 `python -m tools.check_evidence_parity ../local/datasets --action2` 核对历史数据指纹和 Blinker 官方原文。若只需复查抽取失败，见[补跑检查](docs/revision-checks.md#抽取失败补跑)。
@@ -58,7 +60,7 @@ python3.11 -m venv .venv
 .venv/bin/python reports/build_pdf.py
 ```
 
-Windows PowerShell 对应使用 `py -3.11 -m venv .venv`，再运行 `.\.venv\Scripts\python.exe -m pip install -r requirements.txt pypdf` 和 `.\.venv\Scripts\python.exe -m pytest -q`。从脱敏彩排包冷启动工作台见 [安装与五分钟讲稿](demo/final/ItsDangerous-操作与讲稿.md)。从公开仓库 URL 建图需要自行配置采集、Neo4j 5.26 和模型通道。[采集器说明](docs/collector.md) · [图谱检索说明](docs/graph_query.md) · [流水线接口](docs/public_interfaces.md)
+Windows PowerShell 对应使用 `py -3.11 -m venv .venv`，再运行 `.\.venv\Scripts\python.exe -m pip install -r requirements.txt pypdf` 和 `.\.venv\Scripts\python.exe -m pytest -q`。从脱敏彩排包冷启动工作台见[单仓随包说明](demo/final/HistoryKG-随包说明.md)。从公开仓库 URL 建图需要自行配置采集、Neo4j 5.26 和模型通道。[采集器说明](docs/collector.md) · [图谱检索说明](docs/graph_query.md) · [流水线接口](docs/public_interfaces.md)
 
 ## 规范开发与 PR 提交流程
 

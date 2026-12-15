@@ -99,6 +99,23 @@ def _project_api(source, data):
     }
 
 
+def _release_rows(source, tags, cutoff):
+    if source.get("occurred_at") and not _visible(source["occurred_at"], cutoff):
+        return []
+    data = json.loads(source["text"])
+    if not isinstance(data, list):
+        return []
+    return [
+        row
+        for row in data
+        if isinstance(row, dict)
+        and row.get("tag_name") in tags
+        and not row.get("draft")
+        and _visible(row.get("published_at"), cutoff)
+        and _visible(row.get("updated_at"), cutoff)
+    ]
+
+
 def slice_package(base_pkg, base_payloads, dataset_id, cutoff_iso, ds_dir: Path):
     exported = ds_dir / "exports" / "discussion_input.json"
     exported.parent.mkdir(parents=True, exist_ok=True)
@@ -127,19 +144,34 @@ def slice_package(base_pkg, base_payloads, dataset_id, cutoff_iso, ds_dir: Path)
         for e in entities
         if e["type"] == "Commit" and _visible(e["properties"].get("committed_at"), cutoff)
     }
-    tags = set()
-    for e in entities:
-        if e["type"] == "Release":
-            props = e["properties"]
-            if _visible(props.get("published_at"), cutoff) or (
-                not props.get("published_at") and props.get("commit_sha") in commits
-            ):
-                tags.add(props.get("tag") or e["key"])
+    # A commit can predate its tag by years. These snapshots have no tagger dates.
+    tags = {
+        e["properties"].get("tag") or e["key"]
+        for e in entities
+        if e["type"] == "Release" and _visible(e["properties"].get("published_at"), cutoff)
+    }
 
     events = {}
+    release_pages = {}
+    page_tags = {}
+    release_notes = set()
     for source in base_pkg["sources"]:
-        match = re.search(r"/issues/(\d+)/(?:timeline|events)$", source["url"].split("?")[0])
-        if source["kind"] == "api_response" and match:
+        if source["kind"] != "api_response":
+            continue
+        url = source["url"].split("?")[0]
+        if url.endswith("/releases"):
+            rows = _release_rows(source, tags, cutoff)
+            if not rows:
+                continue
+            sid = source["source_id"]
+            release_pages[sid] = _project_api(source, rows)
+            page_tags[sid] = {row["tag_name"] for row in rows}
+            # Standalone notes carry only the publication date. Require a
+            # matching revision, normalizing line endings as make_source does.
+            for row in rows:
+                body = (row.get("body") or "").replace("\r\n", "\n").replace("\r", "\n")
+                release_notes.add((row["tag_name"], body))
+        if match := re.search(r"/issues/(\d+)/(?:timeline|events)$", url):
             for event in json.loads(source["text"]):
                 if (
                     isinstance(event, dict)
@@ -169,6 +201,8 @@ def slice_package(base_pkg, base_payloads, dataset_id, cutoff_iso, ds_dir: Path)
                 return {**source, "title": threads[key[0]].get("title")}
             return None
         if kind == "api_response":
+            if url.endswith("/releases"):
+                return release_pages.get(source["source_id"])
             data = json.loads(source["text"])
             match = re.search(r"/(issues|pulls)/(\d+)$", url)
             if match and isinstance(data, dict):
@@ -179,11 +213,11 @@ def slice_package(base_pkg, base_payloads, dataset_id, cutoff_iso, ds_dir: Path)
                 if "pull_request" in data and match[1] == "issues":
                     return None
                 return _project_api(source, _thread_fields(data, cutoff, events.get(number)))
-            if isinstance(data, list) and url.endswith(("/releases", "/tags")):
+            if isinstance(data, list) and url.endswith("/tags"):
                 rows = [
                     r
                     for r in data
-                    if (r.get("tag_name") or r.get("name")) in tags
+                    if r.get("name") in tags
                     and (not r.get("updated_at") or _visible(r["updated_at"], cutoff))
                 ]
                 return _project_api(source, rows) if rows else None
@@ -205,7 +239,8 @@ def slice_package(base_pkg, base_payloads, dataset_id, cutoff_iso, ds_dir: Path)
             )
             return source if m and m[1] in commits else None
         if kind == "release_note":
-            return source if unquote(url.split("/releases/tag/")[-1]) in tags else None
+            tag = unquote(url.split("/releases/tag/")[-1])
+            return source if (tag, source["text"]) in release_notes else None
         return source if kind == "commit_message" and source.get("occurred_at") else None
 
     # Keep a mapping from the original ID until all evidence and edges are translated.
@@ -234,6 +269,7 @@ def slice_package(base_pkg, base_payloads, dataset_id, cutoff_iso, ds_dir: Path)
         payloads.append(reduced)
 
     evidence = {}
+    release_tags = {}
     originals = {s["source_id"]: s for s in base_pkg["sources"]}
     for ev in base_pkg["evidence"]:
         sid = ev["source_id"]
@@ -249,9 +285,17 @@ def slice_package(base_pkg, base_payloads, dataset_id, cutoff_iso, ds_dir: Path)
         else:
             continue
         evidence[ev["evidence_id"]] = item
+        if sid in page_tags:
+            release_tags[ev["evidence_id"]] = page_tags[sid]
 
-    def refs(record):
-        return [evidence[e]["evidence_id"] for e in record["evidence_ids"] if e in evidence]
+    # An entire page is shared evidence. After projection it may still exist
+    # while the specific release that it used to prove has disappeared.
+    def refs(record, tag=None):
+        return [
+            evidence[e]["evidence_id"]
+            for e in record["evidence_ids"]
+            if e in evidence and (tag is None or e not in release_tags or tag in release_tags[e])
+        ]
 
     nodes = {}
     for e in entities:
@@ -268,7 +312,13 @@ def slice_package(base_pkg, base_payloads, dataset_id, cutoff_iso, ds_dir: Path)
             continue
         elif kind == "Decision":
             continue
-        nodes[e["id"]] = {**e, "properties": p, "dataset_id": dataset_id, "evidence_ids": refs(e)}
+        tag = p.get("tag", e["key"]) if kind == "Release" else None
+        nodes[e["id"]] = {
+            **e,
+            "properties": p,
+            "dataset_id": dataset_id,
+            "evidence_ids": refs(e, tag),
+        }
 
     for e in entities:
         if e["type"] != "Decision":
@@ -296,8 +346,11 @@ def slice_package(base_pkg, base_payloads, dataset_id, cutoff_iso, ds_dir: Path)
             pr = nodes[right if r["type"] == "Merged" else left]
             if pr["properties"].get("merged") is not True:
                 continue
-        ids = refs(r)
-        if r["evidence_ids"] and not ids:
+        tag = None
+        if r["type"] == "HasRelease":
+            tag = nodes[right]["properties"].get("tag", nodes[right]["key"])
+        ids = refs(r, tag)
+        if not ids and (r["evidence_ids"] or r["type"] == "MentionsPR"):
             continue
         if right in sources:
             right = sources[right]["source_id"]

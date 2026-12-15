@@ -10,7 +10,7 @@ import pytest
 from historykg.contracts import SourceDocument
 from historykg.graph.store import fingerprint, read_package
 from historykg.ids import evidence_id
-from historykg.io import read_json
+from historykg.io import make_evidence, make_source, read_json
 from historykg.query.agent_tools import GraphToolbox
 from historykg.query.frozen_index import freeze_index, verify_index
 
@@ -145,6 +145,81 @@ def test_closed_reopened_and_late_edits(sample, tmp_path):
     assert not pkg["sources"]
     assert not read_json(tmp_path / "exports/discussion_input.json")["payloads"]
     assert "title" not in pkg["entities"][0]["properties"]
+
+
+@pytest.mark.parametrize(
+    "updated,body,visible",
+    [
+        ("2024-01-02T00:00:01Z", "Fix\r\n#7", False),
+        (None, "Fix\r\n#7", False),
+        ("2024-01-02T00:00:00Z", "Earlier text", False),
+        ("2024-01-02T00:00:00Z", "Fix\r\n#7", True),
+    ],
+)
+def test_release_revision_and_shared_page(tmp_path, updated, body, visible):
+    published = "2024-01-01T00:00:00Z"
+    cutoff = "2024-01-02T00:00:00Z"
+    common = dict(dataset_id="test", repo="test/repo", retrieved_at="2024-02-01T00:00:00Z")
+    note = make_source(
+        **common,
+        kind="release_note",
+        origin_key="release_note:v/2",
+        url="https://github.com/test/repo/releases/tag/v%2F2",
+        occurred_at=published,
+        text="Fix\n#7",
+    )
+    rows = [
+        dict(tag_name="v1", published_at=published, updated_at=published, body="First"),
+        dict(tag_name="v/2", published_at=published, updated_at=updated, body=body),
+    ]
+    url = "https://api.github.com/repos/test/repo/releases"
+    page = make_source(
+        **common,
+        kind="api_response",
+        origin_key=url,
+        url=url + "?page=2",
+        text=json.dumps(rows),
+        api_metadata=dict(method="GET", endpoint=url, params={"page": 2}, response_status=200),
+    )
+    proof = make_evidence(page, page["text"])
+    mention = make_evidence(note, "#7")
+    shared = [proof["evidence_id"]]
+
+    def node(kind, key, refs=(), **props):
+        return dict(type=kind, id=key, key=key, properties=props, evidence_ids=refs)
+
+    base = dict(
+        manifest=dict(repo="test/repo", contract_version=note["contract_version"]),
+        sources=[note, page],
+        subjects=[],
+        evidence=[proof, mention],
+        entities=[
+            node("Project", "repo"),
+            node("PullRequest", "pr", number=7, created_at=published),
+            node("Commit", "sha", committed_at=published),
+            node("Release", "undated", commit_sha="sha"),
+            node("Release", "v1", shared, published_at=published),
+            node("Release", "v/2", shared, published_at=published),
+        ],
+        relations=[
+            dict(type="HasRelease", from_id="repo", to_id="v/2", evidence_ids=shared),
+            dict(
+                type="MentionsPR", from_id="v/2", to_id="pr", evidence_ids=[mention["evidence_id"]]
+            ),
+        ],
+    )
+    pkg = slice_package(base, [], "test", cutoff, tmp_path)
+    nodes = {e["id"]: e for e in pkg["entities"]}
+    assert "sha" in nodes and "undated" not in nodes
+    assert nodes["v1"]["evidence_ids"]
+    listed = next(s for s in pkg["sources"] if s["kind"] == "api_response")
+    assert json.loads(listed["text"]) == (rows if updated == cutoff else rows[:1])
+    assert bool(nodes["v/2"]["evidence_ids"]) == (updated == cutoff)
+    edges = {r["type"] for r in pkg["relations"]}
+    assert ("HasRelease" in edges) == (updated == cutoff)
+    assert ("MentionsPR" in edges) == visible
+    assert any(s["kind"] == "release_note" for s in pkg["sources"]) == visible
+    assert any(ev["quote"] == "#7" for ev in pkg["evidence"]) == visible
 
 
 def test_temporal_delta_matches_full_graph(sample, tmp_path):

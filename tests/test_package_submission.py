@@ -5,7 +5,7 @@ import pytest
 
 from historykg.io import make_source, write_jsonl
 from historykg.query.frozen_git import FILENAME, git_receipts
-from tools.package_itsdangerous_course import _license_text
+from tools.package_itsdangerous_course import _course_material_paths, _license_text
 from tools.package_submission import (
     DEFAULT_FINAL_PPT,
     DEFAULT_REPORT_PDF,
@@ -117,9 +117,16 @@ def test_course_package_readme_uses_source_install_dir_and_report_is_clean():
     import re
 
     root = Path(__file__).resolve().parents[1]
-    readme = (root / "demo/final/ItsDangerous-操作与讲稿.md").read_text(encoding="utf-8")
+    readme = (root / "demo/final/HistoryKG-随包说明.md").read_text(encoding="utf-8")
     assert "(cd source && ../.venv/bin/python -m pip install -r requirements.txt)" in readme
     assert "pip install -r source/requirements.txt" not in readme
+    assert "tools.serve_frozen frozen" in readme
+    assert "--config materials/itsdangerous.example.json" in readme
+    assert "HISTORYKG_DEMO_BOLT_PORT" in readme
+    assert "HISTORYKG_REPLAY_FILE=materials/itsdangerous-replay.json" in readme
+    assert "tools.launch_demo" not in readme
+    assert "--extra-dataset" not in readme
+    assert "Start-Flask.cmd" not in readme
 
     report = (root / "reports/itsdangerous_final.md").read_text(encoding="utf-8")
     assert "$" not in report and "\\mathcal" not in report
@@ -130,8 +137,30 @@ def test_course_package_readme_uses_source_install_dir_and_report_is_clean():
     for rel in (
         "README.md",
         "AGENTS.md",
+        "demo/final/HistoryKG-随包说明.md",
         "demo/final/材料说明.md",
         "demo/final/ItsDangerous-操作与讲稿.md",
     ):
         text = (root / rel).read_text(encoding="utf-8")
         assert "v13" in text and "v10" not in text, f"Stale version reference in {rel}"
+
+
+def test_course_package_uses_revision_artifacts_and_keeps_explicit_overrides():
+    root = Path(__file__).resolve().parents[1]
+    deck, report_pdf = _course_material_paths(realname_course=False)
+    assert deck == root / "demo/final/HistoryKG-答辩修订版.pptx"
+    assert report_pdf == root / "output/pdf/HistoryKG-技术报告修订版.pdf"
+    assert deck.is_file() and report_pdf.is_file()
+
+    realname_deck, realname_report = _course_material_paths(realname_course=True)
+    assert realname_deck.name == "ItsDangerous-期末汇报_实名提交版.pptx"
+    assert realname_report.name == "ItsDangerous-技术报告_实名提交版.pdf"
+
+    historical_deck = root / "demo/final/ItsDangerous-期末汇报.pptx"
+    historical_report = root / "output/pdf/ItsDangerous-技术报告.pdf"
+    assert historical_deck.is_file() and historical_report.is_file()
+    assert _course_material_paths(
+        realname_course=False,
+        deck=historical_deck,
+        report_pdf=historical_report,
+    ) == (historical_deck, historical_report)
