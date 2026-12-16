@@ -168,6 +168,8 @@ def frozen_agent_data(tmp_path):
     _populate_source_index(scoped, sources)
     manifest = {"dataset_id": DATASET, "repo": REPO, "default_branch_sha": HEAD}
     package = {"entities": entities, "relations": relations, "evidence": evidence}
+    write_json(tmp_path / "manifest.json", manifest)
+    write_jsonl(tmp_path / "sources.jsonl", sources)
     return package, scoped, tmp_path, manifest
 
 
@@ -453,6 +455,91 @@ def test_aggregate_release_delta_file_ast_project_and_decision_links(frozen_agen
     assert inv["items"][0]["linked_refs"] == ["PR#7"]
 
 
+@pytest.mark.parametrize("count", [0, 12, 25, 26, 32])
+def test_closure_audit_pages_count_the_whole_graph(tmp_path, count):
+    from historykg.io import freeze_api_source
+
+    manifest = {"dataset_id": DATASET, "repo": REPO}
+    nodes = [{"type": "Project", "id": "root", "repo": REPO, "properties": {}}]
+    edges, sources = [], []
+    for i in range(1, count + 1):
+        nodes.extend([
+            {"type": "PullRequest", "id": f"p{i}", "properties": {"number": i}},
+            {"type": "Issue", "id": f"i{i}", "properties": {"number": 100 + i}},
+        ])
+        edges.append({"type": "ClaimsToClose", "id": f"r{i}", "from_id": f"p{i}",
+                      "to_id": f"i{i}", "evidence_ids": []})
+        # Keep one PR's status unknown. Count only explicit false values.
+        if i != count:
+            sources.append(freeze_api_source(
+                **manifest, endpoint=f"repos/{REPO}/pulls/{i}", retrieved_at=STAMP,
+                payload={"number": i, "merged": i > 17},
+            ))
+    url = f"sqlite:///{tmp_path / 'audit.sqlite'}"
+    _populate_source_index(url, sources)
+    graph = {"entities": nodes, "relations": edges[::-1], "evidence": []}
+    box = GraphToolbox(graph, url, tmp_path, manifest=manifest)
+    seen, offset = [], 0
+    while offset is not None:
+        item = box.inspect_graph_entity(["Project"], view="aggregate", offset=offset)["items"][0]
+        rows = item["claims_to_close"]
+        assert item["claims_to_close_count"] == count
+        assert item["previous_offset"] == (max(offset - 12, 0) if offset else None)
+        assert item["next_offset"] == (offset + 12 if offset + 12 < count else None)
+        assert item["official_closes_count"] == 0
+        assert item["unmerged_claims_count"] == min(17, max(0, count - 1))
+        assert item["unknown_merge_count"] == int(count > 0)
+        assert not item["has_closure_data"]
+        assert item["claim_only_count"] is None
+        assert len(rows) <= 12
+        assert {e["from"] for e in item["graph_edges"]} == {r["pr"] for r in rows}
+        assert {p["url"].split("/")[-1] for p in item["passages"]} == {
+            r["pr"].split("#")[-1] for r in rows if r["merged"] is not None
+        }
+        seen.extend(r["pr"] for r in rows)
+        graph["relations"].reverse()
+        if item["next_offset"] is not None:
+            assert offset < item["next_offset"] == len(seen)
+        offset = item["next_offset"]
+    assert seen == [f"PR#{i}" for i in range(1, count + 1)]
+
+
+def test_closure_audit_distinguishes_no_matches_from_no_capture(frozen_agent_data):
+    package, url, directory, _ = frozen_agent_data
+    package["relations"] = [r for r in package["relations"] if r["type"] != "Closes"]
+    records = read_jsonl(directory / "sources.jsonl")
+    gql = next(row for row in records if row["url"] == "https://api.github.com/graphql")
+    from historykg.io import freeze_api_source
+
+    obj = json.loads(gql["text"])[0]
+    obj["closedByPullRequestsReferences"]["nodes"] = []
+    empty = freeze_api_source(
+        dataset_id=DATASET, repo=REPO, endpoint=gql["url"], payload=[obj], method="POST",
+        params=gql["api_metadata"]["params"], retrieved_at=STAMP,
+    )
+    _populate_source_index(url, [empty])
+    item = make_toolbox(frozen_agent_data).inspect_graph_entity(
+        ["Project"], view="aggregate"
+    )["items"][0]
+    assert item["has_closure_data"] and item["official_closes_count"] == 0
+    assert item["claim_only_count"] == 1 and item["official_only_count"] == 0
+
+
+def test_closure_audit_pairs_keep_both_relations_and_dedupe(toolbox):
+    edges = toolbox.graph["relations"]
+    official = next(e for e in edges if e["type"] == "Closes")
+    edges.extend([dict(official), dict(official, type="ClaimsToClose", id="same-pair",
+                                       evidence_ids=[])])
+    item = toolbox.inspect_graph_entity(["Project"], view="aggregate")["items"][0]
+    assert item["has_closure_data"]
+    assert item["pair_count"] == 2
+    assert item["official_closes_count"] == 1 and item["claims_to_close_count"] == 2
+    assert item["claim_only_count"] == 1 and item["official_only_count"] == 0
+    assert item["unmerged_claims_count"] == 1
+    assert len(item["graph_edges"]) == 3
+    assert any(p.get("evidence_role") == "official_graphql_closes" for p in item["passages"])
+
+
 @pytest.mark.parametrize("mode", ["kg_agent", "text_agent"])
 def test_thread_cross_resolution_and_frozen_discussion_counts(frozen_agent_data, mode):
     box = make_toolbox(frozen_agent_data, mode)
@@ -504,3 +591,33 @@ def test_graph_toolbox_traverses_real_neo4j_without_snapshot(sample, graph_confi
         assert inspected["path_count"] > 0
         assert any(row.get("edges") for row in inspected["items"])
         assert toolbox.paths and toolbox.path_evidence
+
+
+def test_both_arms_discover_same_raw_graphql_without_edges(frozen_agent_data):
+    package, scoped, directory, manifest = frozen_agent_data
+    no_graph = ({"entities": [], "relations": [], "evidence": []}, scoped, directory, manifest)
+    evidence = []
+    for mode in ("kg_agent", "text_agent"):
+        tools = make_toolbox(no_graph, mode)
+        result = tools.list_project_inventory("graphql", "Issue#4")
+        part = result["items"][0]["passage"]
+        assert json.loads(part["quote"])["number"] == 4
+        assert not result["complete"]
+        assert tools.list_project_inventory("graphql", "Issue#77")["items"] == []
+        by_term = tools.list_project_inventory("graphql", "closedByPullRequestsReferences")
+        assert by_term["items"][0]["passage"] == part
+        evidence.append((part["source_id"], part["start"], part["end"], part["quote"]))
+    assert evidence[0] == evidence[1]
+
+
+def test_parity_check_requires_matching_nonempty_evidence(frozen_agent_data):
+    from tools.check_evidence_parity import check
+
+    directory = frozen_agent_data[2]
+    assert check(directory, 4)["passages"] == 1
+    assert check(directory) == check(directory, 4)
+    with pytest.raises(ValueError, match="No matching"):
+        check(directory, 77)
+    write_jsonl(directory / "sources.jsonl", [])
+    with pytest.raises(ValueError, match="No frozen"):
+        check(directory)

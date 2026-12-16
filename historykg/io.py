@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -61,8 +62,8 @@ def write_jsonl(path: str | Path, records: Any) -> None:
     )
 
 
-def read_jsonl(path: str | Path, model: type[BaseModel] | None = None) -> list[dict]:
-    records = []
+def iter_jsonl(path: str | Path, model: type[BaseModel] | None = None) -> Iterator[dict]:
+    """Read one record at a time, preserving validation errors and line numbers."""
     with Path(path).open(encoding="utf-8", newline="\n") as stream:
         for line_number, line in enumerate(stream, 1):
             try:
@@ -71,10 +72,13 @@ def read_jsonl(path: str | Path, model: type[BaseModel] | None = None) -> list[d
                     raise ValueError("JSONL记录必须为对象")
                 if model:
                     value = model.model_validate(value).model_dump(mode="json")
-                records.append(value)
+                yield value
             except (ValueError, ValidationError) as exc:
                 raise ValueError(f"{path}:{line_number}: {exc}") from exc
-    return records
+
+
+def read_jsonl(path: str | Path, model: type[BaseModel] | None = None) -> list[dict]:
+    return list(iter_jsonl(path, model))
 
 
 def make_source(

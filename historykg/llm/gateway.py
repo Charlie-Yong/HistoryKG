@@ -79,7 +79,20 @@ def digest(value: Any) -> str:
     return hashlib.sha256(canonical(value).encode("utf-8")).hexdigest()
 
 
+def _cache_path(path: Path) -> Path:
+    """Leave room for per-attempt files and atomic temporary names on Windows."""
+    if os.name != "nt":
+        return path
+    name = os.path.abspath(path)
+    if name.startswith(("\\\\?\\", "\\\\.\\")) or len(name.encode("utf-16-le")) < 2 * 230:
+        return path
+    if name.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + name[2:])
+    return Path("\\\\?\\" + name)
+
+
 def save_json(path: Path, value: Any) -> None:
+    path = _cache_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", dir=path.parent, prefix=path.name + ".", delete=False
@@ -146,6 +159,10 @@ def _schema_check(value: Any, schema: dict, root: dict | None = None) -> None:
         raise ValueError("output_schema empty string")
 
 
+class InputTooLarge(ValueError):
+    """The serialized request would exceed the configured input byte limit."""
+
+
 def prepare_request(
     *,
     task: str,
@@ -203,7 +220,7 @@ def prepare_request(
         body["reasoning_effort"] = "none"
     input_bytes = len(canonical(messages).encode("utf-8"))
     if input_bytes > config.get("max_input_bytes", 200_000):
-        raise ValueError("模型输入超过已配置字节上限，禁止静默截断。")
+        raise InputTooLarge("模型输入超过已配置字节上限，禁止静默截断。")
     actual_config = {
         "provider": "deepseek",
         "model_id": model,
@@ -237,7 +254,7 @@ def prepare_request(
     }
     run_id = digest(identity)
     # Never use a caller-supplied dataset identifier as a path segment.
-    directory = root / digest(dataset_id) / task / run_id
+    directory = _cache_path(root / digest(dataset_id) / task / run_id)
     request = {
         "run_id": run_id,
         "task": task,

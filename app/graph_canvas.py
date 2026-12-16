@@ -677,6 +677,20 @@ def render_graph_html(
     }}
   }}
 
+  // A single importer or dependency can have long file labels. Fan out in two columns.
+  const hub = byKey[focusRef];
+  const importsOnly = hub && edges.length && edges.every(e => e.type === "Imports");
+  const incoming = importsOnly && edges.every(e => e.to === focusRef);
+  if (importsOnly && (incoming || edges.every(e => e.from === focusRef))) {{
+    const peers = nodes.filter(n => n !== hub);
+    hub.x = incoming ? 300 : 0;
+    hub.y = 0;
+    peers.forEach((n, i) => {{
+      n.x = incoming ? 0 : 300;
+      n.y = (i - (peers.length - 1) / 2) * 52;
+    }});
+  }}
+
   // Viewport pan & zoom state.
   let tx = 0, ty = 0, scale = 1;
   function applyTransform() {{

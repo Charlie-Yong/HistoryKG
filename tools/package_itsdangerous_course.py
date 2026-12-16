@@ -25,6 +25,10 @@ ACTIVE_FIGURES = (
     "fig6_workbench_demo.png",
     "fig7_kg_agent_evolution.png",
 )
+DEFAULT_REVISION_DECK = FINAL / "HistoryKG-答辩修订版.pptx"
+DEFAULT_REVISION_REPORT_PDF = ROOT / "output/pdf/HistoryKG-技术报告修订版.pdf"
+DEFAULT_REALNAME_DECK = FINAL / "ItsDangerous-期末汇报_实名提交版.pptx"
+DEFAULT_REALNAME_REPORT_PDF = ROOT / "output/pdf/ItsDangerous-技术报告_实名提交版.pdf"
 CANDIDATE = "course_candidate_pending_member_reviews"
 REHEARSAL = "course_rehearsal"
 REALNAME_COURSE = "course_final_realname_submission"
@@ -33,6 +37,15 @@ REALNAME_MATERIAL_MEMBERS = {
     "materials/ItsDangerous-技术报告.pdf",
     "materials/ItsDangerous-技术报告.md",
 }
+
+
+def _course_material_paths(*, realname_course, deck=None, report_pdf=None):
+    """Use revision artifacts by default while preserving explicit archive overrides."""
+    default_deck = DEFAULT_REALNAME_DECK if realname_course else DEFAULT_REVISION_DECK
+    default_report_pdf = (
+        DEFAULT_REALNAME_REPORT_PDF if realname_course else DEFAULT_REVISION_REPORT_PDF
+    )
+    return deck or default_deck, report_pdf or default_report_pdf
 
 
 def _scan_realname_archive(archive_path: Path, roster: list[dict]) -> dict:
@@ -145,7 +158,7 @@ def build(
         raise ValueError(
             "课程实名提交版要求私有名单中 confirmed_for_course_submission=true"
         )
-    readme_path = FINAL / "ItsDangerous-操作与讲稿.md"
+    readme_path = FINAL / "HistoryKG-随包说明.md"
     readme_text = readme_path.read_text(encoding="utf-8")
     if "pip install -r source/requirements.txt" in readme_text or (
         "(cd source && ../.venv/bin/python -m pip install -r requirements.txt)"
@@ -162,13 +175,10 @@ def build(
                      "portable-rehearsal.json", "retrieval-recheck.json"):
         if not (EXPERIMENT / filename).is_file():
             raise ValueError(f"Missing accepted experiment receipt: {filename}")
-    default_deck = FINAL / (
-        "ItsDangerous-期末汇报_实名提交版.pptx" if realname_course else "ItsDangerous-期末汇报.pptx"
-    )
-    default_pdf = ROOT / (
-        "output/pdf/ItsDangerous-技术报告_实名提交版.pdf"
-        if realname_course
-        else "output/pdf/ItsDangerous-技术报告.pdf"
+    deck_path, report_pdf_path = _course_material_paths(
+        realname_course=realname_course,
+        deck=deck,
+        report_pdf=report_pdf,
     )
     default_md = ROOT / (
         "reports/itsdangerous_final_实名提交版.md"
@@ -176,9 +186,9 @@ def build(
         else "reports/itsdangerous_final.md"
     )
     public = {
-        "README.md": FINAL / "ItsDangerous-操作与讲稿.md",
-        "materials/ItsDangerous-期末汇报.pptx": deck or default_deck,
-        "materials/ItsDangerous-技术报告.pdf": report_pdf or default_pdf,
+        "README.md": readme_path,
+        "materials/ItsDangerous-期末汇报.pptx": deck_path,
+        "materials/ItsDangerous-技术报告.pdf": report_pdf_path,
         "materials/ItsDangerous-技术报告.md": report_md or default_md,
         "materials/itsdangerous.example.json": FINAL / "itsdangerous.example.json",
         "materials/itsdangerous-replay.json": replay,
@@ -193,8 +203,16 @@ def build(
         sample = FINAL / f"decision-ab-samples.{suffix}"
         if sample.is_file():
             public["materials/" + sample.name] = sample
-    for rel in ("requirements.txt", "pyproject.toml", "THIRD_PARTY_NOTICES.md",
-                "tools/serve_frozen.py"):
+    for rel in (
+        "requirements.txt",
+        "pyproject.toml",
+        "THIRD_PARTY_NOTICES.md",
+        "repro/licenses/Relore-LICENSE.txt",
+        "repro/licenses/Relore-UPSTREAM.json",
+        "repro/licenses/Flask-LICENSE.txt",
+        "repro/licenses/ItsDangerous-LICENSE.txt",
+        "tools/serve_frozen.py",
+    ):
         public[f"source/{rel}"] = ROOT / rel
     for directory in ("app", "historykg"):
         for source in sorted((ROOT / directory).rglob("*.py")):

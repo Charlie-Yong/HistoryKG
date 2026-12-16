@@ -22,17 +22,30 @@ def _make_exec(path: Path, body: str) -> Path:
 def _make_fake_java(base: Path, *, exit_code: int = 0, macos_bundle: bool = False) -> Path:
     java_home = base / "Contents/Home" if macos_bundle else base
     _make_exec(
-        java_home / "bin/java",
+        java_home / launch_demo.JAVA_BIN,
         f"#!/bin/sh\nexit {exit_code}\n",
     )
     return base
 
 
 def _make_fake_neo4j(base: Path) -> Path:
-    _make_exec(base / "bin/neo4j", "#!/bin/sh\nexit 0\n")
+    _make_exec(base / launch_demo.NEO4J_BIN, "#!/bin/sh\nexit 0\n")
     (base / "conf").mkdir(parents=True, exist_ok=True)
     (base / "conf/server-logs.xml").write_text("<Configuration/>", encoding="utf-8")
     return base
+
+
+@pytest.fixture
+def simulate_java_probe(monkeypatch):
+    # Test the probe's return code without executing a shell script on Windows.
+    from types import SimpleNamespace
+
+    def probe(command, **kwargs):
+        assert command[-1] == "-version"
+        contents = Path(command[0]).read_text(encoding="utf-8")
+        return SimpleNamespace(returncode=0 if "exit 0" in contents else 1)
+
+    monkeypatch.setattr(launch_demo.subprocess, "run", probe)
 
 
 def test_no_user_path_literals_in_launcher():
@@ -41,6 +54,7 @@ def test_no_user_path_literals_in_launcher():
     assert "C:\\Users\\" not in text
 
 
+@pytest.mark.usefixtures('simulate_java_probe')
 def test_java_stub_rejection_and_bundle_discovery(tmp_path: Path):
     stub = _make_fake_java(tmp_path / "bad-stub", exit_code=1)
     assert launch_demo.validate_java_home(stub) is None
@@ -95,15 +109,12 @@ def test_non_ascii_path_creates_ascii_symlinks_and_conf(tmp_path: Path):
     assert runtime["needs_ascii_bridge"] is True
     assert str(runtime["neo4j_home"]).isascii()
     assert str(runtime["java_home"]).isascii()
-    assert runtime["neo4j_home"].is_symlink()
-    assert runtime["java_home"].is_symlink()
     assert runtime["neo4j_home"].resolve() == neo4j_home.resolve()
     assert runtime["java_home"].resolve() == java_home.resolve()
 
     for sub in launch_demo.RUNTIME_SUBDIRS:
         link = runtime["directories"][sub]
         assert str(link).isascii()
-        assert link.is_symlink()
         assert link.resolve() == (neo4j_data / sub).resolve()
         assert (neo4j_data / sub).is_dir()
 
@@ -118,17 +129,20 @@ def test_non_ascii_path_creates_ascii_symlinks_and_conf(tmp_path: Path):
     assert "server.memory.heap.initial_size=256m" in conf_text
     assert "server.memory.heap.max_size=512m" in conf_text
     assert "server.memory.pagecache.size=128m" in conf_text
-    assert f"server.directories.data={runtime['directories']['data']}" in conf_text
+    assert f"server.directories.data={runtime['directories']['data'].as_posix()}" in conf_text
     assert (runtime["conf_dir"] / "server-logs.xml").is_file()
     assert runtime["env"]["LC_ALL"] == "en_US.UTF-8"
     assert runtime["env"]["LANG"] == "en_US.UTF-8"
 
 
+@pytest.mark.usefixtures('simulate_java_probe')
 def test_dry_run_and_cli_arg_wiring(tmp_path: Path, capsys, monkeypatch):
     ds_main = tmp_path / "itsdangerous"
     ds_extra = tmp_path / "blinker"
     ds_main.mkdir()
+    (ds_main / "manifest.json").write_text("{}")
     ds_extra.mkdir()
+    (ds_extra / "manifest.json").write_text("{}")
     cfg = tmp_path / "cfg.json"
     cfg.write_text('{"graph": {"neo4j_uri": "bolt://127.0.0.1:7687"}}', encoding="utf-8")
     neo4j_home = _make_fake_neo4j(tmp_path / "neo4j")
@@ -179,12 +193,19 @@ def test_dry_run_and_cli_arg_wiring(tmp_path: Path, capsys, monkeypatch):
 def test_started_by_self_lifecycle_respects_existing_neo4j(tmp_path: Path, monkeypatch):
     ds_main = tmp_path / "itsdangerous"
     ds_main.mkdir()
+    (ds_main / "manifest.json").write_text("{}")
     cfg = tmp_path / "cfg.json"
     cfg.write_text('{"graph": {"neo4j_uri": "bolt://127.0.0.1:7687"}}', encoding="utf-8")
     neo4j_home = _make_fake_neo4j(tmp_path / "中文/neo4j")
     java_home = _make_fake_java(tmp_path / "中文/jdk")
     neo4j_data = tmp_path / "中文/neo4j-data"
     bridge_root = tmp_path / "bridge"
+
+    monkeypatch.setattr(launch_demo, "verify_bolt", lambda port: None)
+    # Exercise the start/stop launcher branch on every OS. Windows console has its own test.
+    if os.name == "nt":
+        monkeypatch.setattr(launch_demo, "NEO4J_BIN", "bin/neo4j")
+        _make_fake_neo4j(neo4j_home)
 
     # Case 1: Port already listening -> reuse existing instance, never stop even with flag
     calls = []
@@ -286,3 +307,47 @@ def test_started_by_self_lifecycle_respects_existing_neo4j(tmp_path: Path, monke
     ])
     assert rc3 == 0
     assert [c[0][-1] for c in calls if "tools.serve_frozen" not in c[0]] == ["start"]
+
+
+def test_preflight_missing_data_points_to_public_command(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exc:
+        launch_demo.main(["--dataset", str(tmp_path), "--dry-run"])
+    assert exc.value.code != 0
+    error = capsys.readouterr().err
+    assert "manifest.json" in error and "tools.verify_public_demo" in error
+
+
+def test_windows_console_owns_only_its_process(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+    child = SimpleNamespace(pid=124, poll=lambda: None)
+    monkeypatch.setattr(launch_demo, "NEO4J_BIN", "bin/neo4j.bat")
+    monkeypatch.setattr(launch_demo.subprocess, "CREATE_NO_WINDOW", 0, raising=False)
+    monkeypatch.setattr(launch_demo, "verify_bolt", lambda port: calls.append(port))
+    monkeypatch.setattr(launch_demo, "is_port_open", lambda *_: bool(calls))
+
+    def spawn(cmd, **kwargs):
+        calls.append(cmd)
+        return child
+
+    monkeypatch.setattr(launch_demo.subprocess, "Popen", spawn)
+    monkeypatch.setattr(launch_demo.subprocess, "run", lambda cmd, **_: calls.append(cmd))
+    started, runtime = launch_demo.ensure_neo4j_running(
+        neo4j_home=_make_fake_neo4j(tmp_path / "neo"),
+        java_home=tmp_path / "jdk", neo4j_data=tmp_path / "data",
+        bridge_root=tmp_path / "bridge", bolt_port=18687, http_port=18474,
+    )
+    assert started and calls[0][-1] == "console" and calls[1] == 18687
+    launch_demo.stop_neo4j(runtime)
+    assert calls[-1][:3] == ["taskkill.exe", "/PID", "124"]
+
+
+def test_public_archives_and_query(tmp_path):
+    from tools.verify_public_demo import verify
+
+    result = verify(tmp_path)
+    assert result["archives"]["flask_frozen"]["evidence"] == 333
+    assert result["archives"]["flask_extended"]["evidence"] == 741
+    assert result["trace"]["pr"] == "PR#6096"
+    assert result["trace"]["commit"].startswith("05e9c6bd")

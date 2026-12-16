@@ -10,8 +10,15 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from historykg.contracts import CONTRACT_VERSION, SourceDocument, SourceUnit, Subject
 from historykg.ids import decision_id, entity_id, normalize_repo, relation_id
 from historykg.ingest.discovery import parse_references
-from historykg.io import make_evidence, read_jsonl, write_jsonl
-from historykg.llm.gateway import digest, prepare_request, run_request, save_json
+from historykg.io import make_evidence, read_json, read_jsonl, write_jsonl
+from historykg.llm.gateway import (
+    InputTooLarge,
+    digest,
+    prepare_request,
+    run_request,
+    save_json,
+    transient_error,
+)
 
 PROMPT_VERSION = "decision_v1.4.1_20261030b"
 PROMPT_VERSION_V2 = "decision_v2.0_20261126"
@@ -190,6 +197,12 @@ def _chunks(unit: dict, sources: dict, max_chars: int) -> list[list[dict]]:
     chunks, current, size = [], [], 0
     for source_id in unit["source_ids"]:
         text = sources[source_id]["text"]
+        if not text.strip():
+            continue
+        # Keep short comments intact instead of splitting them at a chunk boundary.
+        if current and len(text) <= max_chars and size + len(text) > max_chars:
+            chunks.append(current)
+            current, size = [], 0
         offset = 0
         while offset < len(text):
             room = max_chars - size
@@ -253,12 +266,60 @@ def _prepare_chunk(root, unit, visible, index, total, subjects, repo, config, *,
     )
 
 
+def _fit_chunks(root, unit, sources, catalog, repo, config):
+    """Preflight the actual UTF-8 request before spending budget on any chunk."""
+    limit = config.get("chunk_characters", 20000)
+    while True:
+        chunks = _chunks(unit, sources, limit)
+        try:
+            for i, spans in enumerate(chunks):
+                subjects = (_subject_subset(unit, spans, repo, catalog)
+                            if config.get("full_history") else list(catalog.values()))
+                _prepare_chunk(root, unit, spans, i, len(chunks), subjects, repo, config,
+                               persist=False)
+            return chunks
+        except InputTooLarge:
+            if limit <= 1000:
+                raise
+            limit = max(1000, limit // 2)
+
+
+def _failure_category(run):
+    if run["status"] == "blocked":
+        return "blocked"
+    attempt = (run.get("attempts") or [{}])[-1]
+    if reason := transient_error(attempt):
+        return reason
+    error = str(attempt.get("error") or run.get("error") or "")
+    if "invalid_evidence" in error:
+        return "invalid_evidence"
+    if error.startswith("http_"):
+        return "http"
+    return "validation" if error else "unknown"
+
+
+def _selected_units(root: Path, config: dict) -> list[dict]:
+    units = read_jsonl(root / "source_units.jsonl", SourceUnit)
+    available = {u["unit_id"] for u in units}
+    if len(available) != len(units):
+        raise ValueError("重复的来源单元 ID")
+    if "unit_ids" not in config:
+        return units
+    ids = config["unit_ids"]
+    if (not isinstance(ids, (tuple, list, set)) or not ids
+            or not all(isinstance(i, str) and i in available for i in ids)
+            or len(set(ids)) != len(ids)):
+        raise ValueError("unit_ids 必须为非空、无重复的已知来源单元列表")
+    selected = set(ids)
+    return [u for u in units if u["unit_id"] in selected]
+
+
 def estimate_extract(root: Path, *, config: dict) -> dict:
     """Build the same request envelopes in memory, without network or a ledger."""
     from historykg.llm.gateway import RATES
 
     sources = {s["source_id"]: s for s in read_jsonl(root / "sources.jsonl", SourceDocument)}
-    units = read_jsonl(root / "source_units.jsonl", SourceUnit)
+    units = _selected_units(root, config)
     catalog = {s["subject_id"]: s for s in read_jsonl(root / "subjects.jsonl", Subject)}
     repo = next(iter(sources.values()))["repo"]
     model = config.get("model_id", "deepseek-flash")
@@ -267,12 +328,13 @@ def estimate_extract(root: Path, *, config: dict) -> dict:
     for unit in units:
         if unit["completeness"] == "unread":
             continue
-        chunks = _chunks(unit, sources, config.get("chunk_characters", 20000))
+        chunks = _fit_chunks(root, unit, sources, catalog, repo, config)
         nonempty_units += bool(chunks)
         for index, visible in enumerate(chunks):
             request = _prepare_chunk(
                 root, unit, visible, index, len(chunks),
-                _subject_subset(unit, visible, repo, catalog), repo, config, persist=False,
+                (_subject_subset(unit, visible, repo, catalog) if config.get("full_history")
+                 else list(catalog.values())), repo, config, persist=False,
             )
             requests += 1
             input_bound += request["input_token_upper_bound"]
@@ -291,9 +353,12 @@ def estimate_extract(root: Path, *, config: dict) -> dict:
 
 
 def run_extract_stage(dataset_dir: Path, *, config: dict, budget: dict) -> dict:
-    root = Path(dataset_dir)
+    return _extract(Path(dataset_dir), config, budget, Path(dataset_dir) / "p4", run_request)
+
+
+def _extract(root: Path, config: dict, budget: dict, out: Path, runner) -> dict:
     sources = {s["source_id"]: s for s in read_jsonl(root / "sources.jsonl", SourceDocument)}
-    units = read_jsonl(root / "source_units.jsonl", SourceUnit)
+    units = _selected_units(root, config)
     subjects = read_jsonl(root / "subjects.jsonl", Subject)
     if not sources:
         return {
@@ -312,14 +377,17 @@ def run_extract_stage(dataset_dir: Path, *, config: dict, budget: dict) -> dict:
     if any(s["repo"] != repo for s in subjects):
         raise ValueError("主体目录不能跨仓库。")
     catalog = {s["subject_id"]: s for s in subjects}
-    out = root / "p4"
+    selected = sorted(u["unit_id"] for u in units)
+    if (out / "result.json").is_file():
+        previous = read_json(out / "result.json").get("unit_ids")
+        if previous != selected and (previous is not None or "unit_ids" in config):
+            raise ValueError("unit_ids 与已有抽取范围不一致，请使用独立目录以保留原结果")
+    elif "unit_ids" in config and any(out.glob("*.jsonl")):
+        raise ValueError("无法核实已有结果的 unit_ids，请使用独立目录")
     evidence, decisions, entities, relations = {}, {}, {}, {}
     candidates, failures, coverage, gaps, runs = [], [], [], [], []
     actual, new_requests, tokens, new_charge = 0, 0, 0, 0.0
-    only_units = set(config.get("unit_ids") or ())
     for unit in units:
-        if only_units and unit["unit_id"] not in only_units:
-            continue
         if unit["completeness"] != "complete":
             gaps.append(
                 {
@@ -330,7 +398,17 @@ def run_extract_stage(dataset_dir: Path, *, config: dict, budget: dict) -> dict:
             )
         if unit["completeness"] == "unread":
             continue
-        chunks = _chunks(unit, sources, config.get("chunk_characters", 20000))
+        try:
+            chunks = _fit_chunks(root, unit, sources, catalog, repo, config)
+        except InputTooLarge:
+            failure = {"unit_id": unit["unit_id"], "status": "failed",
+                       "category": "input_too_large", "reason": "input_too_large"}
+            failures.append(failure)
+            gaps.append(failure)
+            continue
+        if not chunks:
+            gaps.append({"unit_id": unit["unit_id"], "reason": "empty_input"})
+            continue
         for chunk_index, visible in enumerate(chunks):
             chunk_subjects = (
                 _subject_subset(unit, visible, repo, catalog)
@@ -361,7 +439,7 @@ def run_extract_stage(dataset_dir: Path, *, config: dict, budget: dict) -> dict:
                                 + str(exc)
                             ) from exc
 
-            run = run_request(request, budget=budget, validator=validate_output)
+            run = runner(request, budget=budget, validator=validate_output)
             runs.append(run["run_id"])
             new_requests += run.get("new_requests", 0)
             if not run.get("cache_hit", False):
@@ -376,6 +454,8 @@ def run_extract_stage(dataset_dir: Path, *, config: dict, budget: dict) -> dict:
                     "chunk_index": chunk_index,
                     "run_id": run["run_id"],
                     "status": run["status"],
+                    "prompt_version": request["prompt_version"],
+                    "attempts": len(run.get("attempts", [])),
                     "spans": [{k: v for k, v in x.items() if k != "text"} for x in visible],
                 }
             )
@@ -386,6 +466,7 @@ def run_extract_stage(dataset_dir: Path, *, config: dict, budget: dict) -> dict:
                     "run_id": run["run_id"],
                     "status": run["status"],
                     "reason": run.get("error", "model_output_failed"),
+                    "category": _failure_category(run),
                 }
                 failures.append(failure)
                 gaps.append(failure)
@@ -494,11 +575,6 @@ def run_extract_stage(dataset_dir: Path, *, config: dict, budget: dict) -> dict:
                         "properties": props,
                         "evidence_ids": all_ids,
                     }
-                    ver_used = (
-                        PROMPT_VERSION_V2
-                        if config.get("prompt_version") in {"v2", PROMPT_VERSION_V2}
-                        else PROMPT_VERSION
-                    )
                     for kind, target_id in [("ABOUT", sid)] + [
                         ("EVIDENCED_BY", source_id)
                         for source_id in sorted({e["source_id"] for e in statement + rationale})
@@ -514,7 +590,7 @@ def run_extract_stage(dataset_dir: Path, *, config: dict, budget: dict) -> dict:
                             "properties": {},
                             "evidence_ids": all_ids,
                             "method": "llm",
-                            "extractor_version": ver_used,
+                            "extractor_version": request["prompt_version"],
                             "occurred_at": None,
                         }
                 except (ValueError, KeyError) as exc:
@@ -522,6 +598,7 @@ def run_extract_stage(dataset_dir: Path, *, config: dict, budget: dict) -> dict:
                     failure = {
                         "unit_id": unit["unit_id"],
                         "candidate_id": raw["candidate_id"],
+                        "category": "invalid_evidence",
                         "reason": "invalid_evidence",
                     }
                     failures.append(failure)
@@ -550,11 +627,16 @@ def run_extract_stage(dataset_dir: Path, *, config: dict, budget: dict) -> dict:
     }
     blocker = next((x["reason"] for x in failures if x["reason"] in block_messages), None)
     result = {
+        "unit_ids": selected,
+        "prompt_version": (PROMPT_VERSION_V2
+                           if config.get("prompt_version") in {"v2", PROMPT_VERSION_V2}
+                           else PROMPT_VERSION),
         "status": (
             "blocked"
             if blocked
             else "partial"
-            if failures or any(u["completeness"] != "complete" for u in units)
+            if failures or any(g["reason"] == "empty_input" for g in gaps)
+            or any(u["completeness"] != "complete" for u in units)
             else "ok"
         )
         if actual

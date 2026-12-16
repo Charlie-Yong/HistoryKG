@@ -16,6 +16,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE_ROOT = ROOT.parent
+JAVA_BIN = "bin/java.exe" if os.name == "nt" else "bin/java"
+NEO4J_BIN = "bin/neo4j.bat" if os.name == "nt" else "bin/neo4j"
 RUNTIME_SUBDIRS = ("data", "logs", "run", "import", "plugins")
 
 
@@ -54,7 +56,7 @@ def _bounded_probe_roots(root: Path = ROOT) -> list[Path]:
 
 def _normalize_java_candidate(candidate: Path) -> Path:
     bundle_home = candidate / "Contents/Home"
-    if (bundle_home / "bin/java").is_file() and not (candidate / "bin/java").is_file():
+    if (bundle_home / JAVA_BIN).is_file() and not (candidate / JAVA_BIN).is_file():
         return bundle_home
     return candidate
 
@@ -67,7 +69,7 @@ def validate_java_home(candidate: Path) -> Path | None:
         return None
     if home == Path("/usr"):
         return None
-    java_bin = home / "bin/java"
+    java_bin = home / JAVA_BIN
     if not java_bin.is_file():
         return None
     try:
@@ -91,7 +93,7 @@ def validate_neo4j_home(candidate: Path) -> Path | None:
         home = candidate.expanduser().resolve()
     except OSError:
         return None
-    if not (home / "bin/neo4j").is_file():
+    if not (home / NEO4J_BIN).is_file():
         return None
     return home
 
@@ -225,13 +227,19 @@ def select_bridge_root(preferred: Path | None = None) -> Path:
 
 def _ensure_symlink(link: Path, target: Path) -> None:
     link.parent.mkdir(parents=True, exist_ok=True)
+    if link.exists() and link.resolve() == target.resolve():
+        return
     if link.is_symlink():
-        if link.resolve() == target.resolve():
-            return
         link.unlink()
     elif link.exists():
         raise RuntimeError(f"目标路径已存在且非软链接：{link}")
-    link.symlink_to(target)
+    if os.name == "nt":
+        # NTFS junctions do not require the Windows symlink privilege.
+        import _winapi
+
+        _winapi.CreateJunction(str(target.resolve()), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
 
 
 def render_neo4j_conf(
@@ -253,7 +261,7 @@ def render_neo4j_conf(
         "server.memory.pagecache.size=128m",
     ]
     for sub in RUNTIME_SUBDIRS:
-        lines.append(f"server.directories.{sub}={directories[sub]}")
+        lines.append(f"server.directories.{sub}={directories[sub].as_posix()}")
     return "\n".join(lines) + "\n"
 
 
@@ -273,6 +281,11 @@ def prepare_neo4j_runtime(
 
     needs_bridge = any(not str(p).isascii() for p in (neo4j_home, java_home, neo4j_data))
     runtime_root = select_bridge_root(bridge_root)
+    if bridge_root is None:
+        import hashlib
+
+        key = f"{neo4j_home}|{java_home}|{neo4j_data}|{bolt_port}"
+        runtime_root /= hashlib.sha256(key.encode()).hexdigest()[:16]
 
     if needs_bridge:
         eff_neo4j_home = runtime_root / "neo4j-home"
@@ -337,8 +350,27 @@ def wait_for_port(host: str, port: int, timeout_s: float = 45.0, interval_s: flo
     return is_port_open(host, port)
 
 
+def verify_bolt(port: int) -> None:
+    from neo4j import GraphDatabase
+
+    try:
+        with GraphDatabase.driver(
+            f"bolt://127.0.0.1:{port}", auth=None, connection_timeout=3,
+            connection_acquisition_timeout=5, max_transaction_retry_time=0,
+        ) as driver:
+            driver.verify_connectivity()
+    except Exception as exc:
+        raise RuntimeError(f"端口 {port} 未通过 Neo4j Bolt 连接检查，请核对实例与端口。") from exc
+
+
 def stop_neo4j(runtime: Mapping[str, object]) -> None:
-    neo4j_bin = Path(runtime["neo4j_home"]) / "bin/neo4j"
+    if child := runtime.get("console"):
+        # Windows console process belongs to this launcher, never a reused service.
+        if child.poll() is None:
+            subprocess.run(["taskkill.exe", "/PID", str(child.pid), "/T", "/F"],
+                           check=True, capture_output=True, timeout=30)
+        return
+    neo4j_bin = Path(runtime["neo4j_home"]) / NEO4J_BIN
     run_env = {**os.environ, **dict(runtime["env"])}
     subprocess.run(
         [str(neo4j_bin), "stop"],
@@ -363,6 +395,7 @@ def ensure_neo4j_running(
 ) -> tuple[bool, dict | None]:
     """Start Neo4j only if bolt_port is not already listening; return (started_by_self, runtime)."""
     if is_port_open("127.0.0.1", bolt_port):
+        verify_bolt(bolt_port)
         return False, None
     if neo4j_home is None:
         raise RuntimeError(
@@ -381,8 +414,27 @@ def ensure_neo4j_running(
         http_port=http_port,
         bridge_root=bridge_root,
     )
-    neo4j_bin = Path(runtime["neo4j_home"]) / "bin/neo4j"
+    neo4j_bin = Path(runtime["neo4j_home"]) / NEO4J_BIN
     run_env = {**os.environ, **dict(runtime["env"])}
+    if neo4j_bin.suffix == ".bat":
+        log = runtime["directories"]["logs"] / "console.log"
+        with log.open("ab") as out:
+            child = subprocess.Popen(
+                [str(neo4j_bin), "console"], cwd=str(runtime["runtime_root"]), env=run_env,
+                stdout=out, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        runtime["console"] = child
+        deadline = time.monotonic() + wait_timeout_s
+        try:
+            while child.poll() is None and time.monotonic() < deadline:
+                if is_port_open("127.0.0.1", bolt_port):
+                    verify_bolt(bolt_port)
+                    return True, runtime
+                time.sleep(0.5)
+            raise RuntimeError(f"Neo4j 未能启动，请检查日志：{log}")
+        except BaseException:
+            stop_neo4j(runtime)
+            raise
     proc = subprocess.run(
         [str(neo4j_bin), "start"],
         env=run_env,
@@ -405,20 +457,29 @@ def ensure_neo4j_running(
 
 
 def resolve_launch_plan(args: argparse.Namespace) -> dict:
-    dataset = (args.dataset or _default_dataset()).expanduser().resolve(strict=True)
+    dataset = (args.dataset or _default_dataset()).expanduser().resolve()
     if args.no_extra_datasets:
         extra_datasets: list[Path] = []
     elif args.extra_dataset:
-        extra_datasets = [item.expanduser().resolve(strict=True) for item in args.extra_dataset]
+        extra_datasets = [item.expanduser().resolve() for item in args.extra_dataset]
     else:
         default_extra = _default_extra_dataset()
         extra_datasets = [default_extra.resolve()] if default_extra.is_dir() else []
 
-    config_path = (args.config or _default_config()).expanduser().resolve(strict=True)
+    config_path = (args.config or _default_config()).expanduser().resolve()
+    required = [d / "manifest.json" for d in [dataset, *extra_datasets]] + [config_path]
+    missing = [str(p) for p in required if not p.is_file()]
+    if missing:
+        raise ValueError(
+            "缺少演示数据或配置文件：" + "、".join(missing)
+            + "。请用 --dataset 指定已解压的冻结包。公开仓可运行 python -m tools.verify_public_demo"
+        )
     neo4j_data = (args.neo4j_data or _default_neo4j_data()).expanduser().resolve()
     neo4j_home = discover_neo4j_home(args.neo4j_home)
     java_home = discover_java_home(args.java_home)
     bolt_listening = is_port_open("127.0.0.1", args.bolt_port)
+    if not bolt_listening and (neo4j_home is None or java_home is None):
+        raise ValueError("未找到运行中的 Neo4j，请配置 --neo4j-home 和 --java-home。")
     needs_bridge = any(
         p is not None and not str(p).isascii() for p in (neo4j_home, java_home, neo4j_data)
     )
@@ -509,7 +570,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         plan = resolve_launch_plan(args)
-    except (FileNotFoundError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         parser.exit(1, f"{exc}\n")
 
     if args.dry_run:
@@ -528,13 +589,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         serve_env = {
             **os.environ,
-            "HISTORYKG_NEO4J_URI": f"bolt://127.0.0.1:{args.bolt_port}",
+            "HISTORYKG_DEMO_BOLT_PORT": str(args.bolt_port),
         }
         proc = subprocess.run(plan["serve_command"], cwd=str(ROOT), env=serve_env, check=False)
         return proc.returncode
     except KeyboardInterrupt:
         return 130
-    except RuntimeError as exc:
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"{exc}\n")
     finally:
         if started_by_self and args.stop_neo4j_on_exit and runtime is not None:

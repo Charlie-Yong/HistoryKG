@@ -1,6 +1,7 @@
 {
   "provider": "deepseek",
   "model_id": "deepseek-flash",
+  "prompt_version": "v2",
   "visible_version": "unknown",
   "thinking": "disabled",
   "max_output_tokens": 4096,

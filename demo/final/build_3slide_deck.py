@@ -7,10 +7,10 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
-import fitz
 from PIL import Image as PILImage
 from pptx import Presentation
 from pptx.dml.color import RGBColor
@@ -24,13 +24,13 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKSPACE_ROOT = ROOT.parent
 FINAL_DIR = Path(__file__).resolve().parent
 FIGURE_DIR = FINAL_DIR / "figures"
-PREVIEW_DIR = FINAL_DIR / "previews"
+PREVIEW_DIR = FINAL_DIR / "previews-revised"
 DEFAULT_ROSTER = WORKSPACE_ROOT / "local/member-privacy-roster.json"
-DEFAULT_DEID_OUT = FINAL_DIR / "ItsDangerous-期末汇报.pptx"
+DEFAULT_DEID_OUT = FINAL_DIR / "HistoryKG-答辩修订版.pptx"
 DEFAULT_REAL_OUT = WORKSPACE_ROOT / "submission/current/ItsDangerous-期末汇报_实名提交版.pptx"
 
 PX = 1.0 / 96.0
-FONT = "Hiragino Sans GB"
+FONT = "Microsoft YaHei" if sys.platform == "win32" else "Hiragino Sans GB"
 
 COLORS = {
     "paper": "#F6F8F6",
@@ -86,7 +86,7 @@ def color(hex_value: str) -> RGBColor:
 def _set_font(run, size_px: float, bold: bool, hex_color: str) -> None:
     run.font.name = FONT
     rpr = run._r.get_or_add_rPr()
-    for tag in ("a:ea", "a:latin"):
+    for tag in ("a:latin", "a:ea"):
         for existing in rpr.findall(qn(tag)):
             rpr.remove(existing)
         elem = OxmlElement(tag)
@@ -389,7 +389,7 @@ def _build_slide1(
                 ("核心论点：", 17, True, COLORS["mint"]),
                 (
                     "把 GitHub 讨论、提交补丁、AST 结构与官方发布连成 Neo4j 图谱，"
-                    "用五级证据链与离线兜底解决大模型编造与跨源漏项",
+                    "用五级证据链与离线兜底减少编造与跨源漏项",
                     17,
                     False,
                     COLORS["white"],
@@ -561,7 +561,7 @@ def _build_slide1(
     slide.notes_slide.notes_text_frame.text = (
         "开场 20 秒：第九组，我负责方案、采集与模型，也是今天现场主讲（P4）。"
         "一句话：把 GitHub 讨论、补丁、AST 结构和官方发布连成 Neo4j 图谱，"
-        "用五级证据和离线兜底解决编造与漏项。"
+        "用五级证据和离线兜底减少编造与漏项。"
     )
 
 
@@ -705,12 +705,12 @@ def _build_slide2(presentation: Presentation) -> None:
         (
             "Group G 五路跃升（8 题）",
             "24.0 / 24 (100%)",
-            "相对多步文本 +14.6pp（胜 3/平 5/负 0），反向省 22.3% Token，引文 116/116",
+            "胜 3 平 5；Token 少 22.3%，费用 1.58 元 vs 1.54 元",
             COLORS["green"],
             COLORS["green_pale"],
         ),
         (
-            "21 题单线程诚实边界",
+            "Stage 3 配对结果（21 题）",
             "55/57 vs 52/57",
             "胜 2 / 平 19 / 负 0（D/A12 内容净胜、F/F2 文本超时）；小样本不夸大显著性",
             COLORS["blue"],
@@ -845,7 +845,7 @@ def _build_slide3(presentation: Presentation) -> None:
     )
     add_text(
         slide,
-        "Q&A 备用深度核验页（主讲 45 秒跳过，专答老师追问）",
+        "答辩备用页  /  证据、抽取与性能",
         52,
         17,
         452,
@@ -968,9 +968,9 @@ def _build_slide3(presentation: Presentation) -> None:
                 ),
             ],
             [
-                ("逐字偏移校验：", 14, True, COLORS["dark"]),
+                ("Stage 3 引文：", 14, True, COLORS["dark"]),
                 (
-                    "Stage 3 593/593（100%）、Action 2 296/296（100%），0 悬空 ID。",
+                    "全部 593/593，配对 285/285",
                     13.5,
                     False,
                     COLORS["muted"],
@@ -1000,7 +1000,7 @@ def _build_slide3(presentation: Presentation) -> None:
     )
     add_text(
         slide,
-        "2. 抽取 V1→V2 与 8/8 下游容错",
+        "2. 抽取 V1→V2 与 8/8 问答复测",
         x2 + 16,
         top_y + 14,
         col_w - 32,
@@ -1049,7 +1049,7 @@ def _build_slide3(presentation: Presentation) -> None:
                 ("（bot_bump 6→0，覆盖 20/20）", 12.5, False, COLORS["muted"]),
             ],
             [
-                ("诚实口径：", 12.5, True, COLORS["amber"]),
+                ("统计范围：", 12.5, True, COLORS["amber"]),
                 (
                     "R*=64.3% 仅计 14 已解析参考；存在 1 未决参考，总体 recall=null",
                     12.5,
@@ -1079,7 +1079,7 @@ def _build_slide3(presentation: Presentation) -> None:
     )
     add_text(
         slide,
-        "关键实证：8.0 / 8.0 (100%) 下游 FN 容错",
+        "下游问答复测（4 题）",
         x2 + 26,
         top_y + 350,
         col_w - 52,
@@ -1103,8 +1103,8 @@ def _build_slide3(presentation: Presentation) -> None:
             [
                 ("实测结果：", 13.5, True, COLORS["dark"]),
                 (
-                    "即使 Decision 节点漏抽或偏移，下游 kg_agent 仍全部满分（8.0 / 8.0），"
-                    "中位 8.79s、全员 3 步、25/25 逐字引文。",
+                    "四道已知疑难题均可回答（8.0 / 8.0），"
+                    "中位 8.79s，均用 3 步，25/25 引文可定位。",
                     13.5,
                     False,
                     COLORS["ink"],
@@ -1112,7 +1112,7 @@ def _build_slide3(presentation: Presentation) -> None:
             ],
             [
                 ("结论：", 14, True, COLORS["green"]),
-                ("Decision 是高精确率导航捷径，而非单点故障！", 14, True, COLORS["dark"]),
+                ("四题均有据作答，未单独移除决策节点。", 14, True, COLORS["dark"]),
             ],
         ],
         x2 + 26,
@@ -1138,7 +1138,7 @@ def _build_slide3(presentation: Presentation) -> None:
     )
     add_text(
         slide,
-        "3. Neo4j 10× 扩展与 T1→T3 增量",
+        "3. Neo4j 10× 扩展与 T2→T3 写入",
         x3 + 16,
         top_y + 14,
         col_w - 32,
@@ -1160,7 +1160,7 @@ def _build_slide3(presentation: Presentation) -> None:
             [
                 ("按需 P50：", 13, True, COLORS["ink"]),
                 ("3.02s", 14.5, True, COLORS["purple"]),
-                (" vs 全量 snapshot 23.52s（", 13, False, COLORS["muted"]),
+                (" vs 全量 23.52s（", 13, False, COLORS["muted"]),
                 ("7.80×", 14.5, True, COLORS["purple"]),
                 ("）", 13, False, COLORS["muted"]),
             ],
@@ -1202,15 +1202,15 @@ def _build_slide3(presentation: Presentation) -> None:
                 ),
             ],
             [
-                ("写入速度：", 13, True, COLORS["muted"]),
-                ("apply_delta 2.60s", 14, True, COLORS["green"]),
+                ("T2→T3：", 13, True, COLORS["muted"]),
+                ("增量 2.60s", 14, True, COLORS["green"]),
                 (" vs 全量 3.09s（", 13, False, COLORS["muted"]),
                 ("1.19×", 14, True, COLORS["green"]),
                 ("）", 13, False, COLORS["muted"]),
             ],
             [
                 ("一致性校验：", 13, True, COLORS["muted"]),
-                ("fingerprint_equal = true，0 未来泄漏。", 13, False, COLORS["ink"]),
+                ("末态指纹一致，三项探针符合预期。", 13, False, COLORS["ink"]),
             ],
         ],
         x3 + 24,
@@ -1234,7 +1234,7 @@ def _build_slide3(presentation: Presentation) -> None:
     add_rich_runs(
         slide,
         [
-            [("客观适用边界（诚实声明）：", 14, True, COLORS["amber"])],
+            [("适用范围", 14, True, COLORS["amber"])],
             [
                 (
                     "• 适合：跨讨论、官方关闭、补丁、AST 与正式版的多跳审计。",
@@ -1284,7 +1284,7 @@ def _build_slide3(presentation: Presentation) -> None:
         align="right",
     )
     slide.notes_slide.notes_text_frame.text = (
-        "备用页：45 秒汇报不展开这页，老师追问证据分级、抽取漏抽容错或 "
+        "备用页：开场不展开这页，老师追问证据分级、抽取漏抽容错或 "
         "Neo4j 10 倍/增量性能时切到这一页。"
     )
 
@@ -1330,6 +1330,8 @@ def render_pptx_previews(pptx_path: Path, preview_dir: Path, *, dpi: int = 192) 
         if not pdf_path.is_file():
             raise FileNotFoundError(f"未生成预期 PDF：{pdf_path}")
         rendered: list[Path] = []
+        import fitz
+
         with fitz.open(pdf_path) as doc:
             zoom = dpi / 72.0
             matrix = fitz.Matrix(zoom, zoom)

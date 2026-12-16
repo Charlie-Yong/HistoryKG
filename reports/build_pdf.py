@@ -15,7 +15,7 @@ WORKSPACE_ROOT = ROOT.parent
 TEX_DIR = ROOT / "reports/tex"
 FIG_DIR = ROOT / "reports/figures"
 DEFAULT_ROSTER = WORKSPACE_ROOT / "local/member-privacy-roster.json"
-DEFAULT_DEID_OUT = ROOT / "output/pdf/ItsDangerous-技术报告.pdf"
+DEFAULT_DEID_OUT = ROOT / "output/pdf/HistoryKG-技术报告修订版.pdf"
 DEFAULT_REAL_OUT = WORKSPACE_ROOT / "submission/current/ItsDangerous-技术报告_实名提交版.pdf"
 
 FIXED_ROLES = [
