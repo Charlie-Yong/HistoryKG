@@ -101,7 +101,12 @@ def frozen_agent_data(tmp_path):
             "login": "P4", "display_name": "P4",
         }},
     ])
-    code = source("code", f"code:{HEAD}:src/clock.py", "表计 = 1\n\ndef utc():\n    pass\n")
+    statement = "from .helper import fn"
+    code = source("code", f"code:{HEAD}:src/clock.py",
+                  f"表计 = 1\n{statement}\ndef utc():\n    pass\n")
+    start = code["text"].index(statement)
+    evidence.append({"evidence_id": "import", "dataset_id": DATASET, "source_id": code["source_id"],
+                     "start": start, "end": start + len(statement), "quote": statement})
     cmd = ["git", "ls-tree", "-r", "--name-only", "-z", HEAD]
     source("git_output", "tree", json.dumps({
         "command": cmd, "returncode": 0, "stdout": "pyproject.toml\0src/clock.py\0README.md\0",
@@ -391,6 +396,30 @@ def test_inspect_graph_aggregate_supports_release_file_and_developer(toolbox):
     assert dec["view"] == "aggregate" and "graph_edges" in dec
 
 
+def test_graph_view_keeps_all_endpoints_when_snapshots_share_a_file_path(toolbox):
+    nodes = {}
+    edges = []
+    for number in range(10):
+        file_id, commit_id = f"file{number}", f"commit{number}"
+        nodes[file_id] = {"id": file_id, "type": "File", "properties": {"path": "signer.py"}}
+        nodes[commit_id] = {"id": commit_id, "type": "Commit", "properties": {"sha": str(number)}}
+        edges.append({"from_id": commit_id, "to_id": file_id, "type": "Touches"})
+    graph = toolbox._graph_view(nodes, edges, edge_limit=10)
+    refs = [node["ref"] for node in graph["graph_nodes"]]
+    assert len(refs) == 11 and refs.count("File:signer.py") == 1
+    assert set(refs) == {edge[key] for edge in graph["graph_edges"] for key in ("from", "to")}
+
+
+def test_file_history_skips_unmerged_or_missing_git_proofs(toolbox):
+    prs = [e for e in toolbox.graph["entities"] if e["id"] in {"pr7", "pr8"}]
+    for path, candidates in [("src/clock.py", prs[1:]), ("clock.py", prs)]:
+        parts = toolbox._file_passages(path, [], {}, candidates)
+        assert parts and all(p["evidence_role"] == "official_pr_status" for p in parts)
+    toolbox.receipts = {}
+    parts = toolbox._file_passages("src/clock.py", [], {}, prs)
+    assert parts and all(p["evidence_role"] == "official_pr_status" for p in parts)
+
+
 def test_aggregate_release_delta_file_ast_project_and_decision_links(frozen_agent_data):
     graph, scoped, directory, manifest = frozen_agent_data
     # Add Release:1.0 baseline (old_commit0..13) and bidirectional Imports edges.
@@ -412,11 +441,11 @@ def test_aggregate_release_delta_file_ast_project_and_decision_links(frozen_agen
         },
         {
             "id": "imp_out", "type": "Imports",
-            "from_id": "file", "to_id": "helper_file", "evidence_ids": [],
+            "from_id": "file", "to_id": "helper_file", "evidence_ids": ["import"],
         },
         {
             "id": "imp_in", "type": "Imports",
-            "from_id": "caller_file", "to_id": "file", "evidence_ids": [],
+            "from_id": "caller_file", "to_id": "file", "evidence_ids": ["import"],
         },
     ])
     for i in range(14):
@@ -439,7 +468,17 @@ def test_aggregate_release_delta_file_ast_project_and_decision_links(frozen_agen
     assert file_agg["imports_files"] == ["src/helper.py"]
     assert file_agg["imported_by_files"] == ["src/caller.py"]
     assert file_agg["decisions"][0]["linked_ref"] == "PR#7"
-    assert file_agg["passages"]
+    parts = file_agg["passages"]
+    imports = [p for p in parts if p["evidence_role"] == "Imports"]
+    assert len(imports) == 1  # The same quote cannot prove an import in caller.py.
+    assert imports[0]["quote"] == "from .helper import fn"
+    assert imports[0]["from"] == "File:src/clock.py" and imports[0]["to"] == "File:src/helper.py"
+    assert any("merged" in p.get("fields", []) and p["pr"] == "PR#7" for p in parts)
+    changes = [p for p in parts if p["evidence_role"] == "first_parent_name_status"]
+    assert len(changes) == 1 and changes[0]["quote"] == "M\tsrc/clock.py"
+    assert changes[0]["commit_sha"] == COMMIT and changes[0]["pr"] == "PR#7"
+    for p in parts:
+        assert box.source_by_id[p["source_id"]]["text"][p["start"]:p["end"]] == p["quote"]
 
     dev_agg = box.inspect_graph_entity(["Developer:P4"], view="aggregate")["items"][0]
     assert dev_agg["passages"] and dev_agg["decisions"][0]["linked_ref"] == "PR#7"

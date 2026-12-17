@@ -2,6 +2,12 @@
 
 P5页面仅调用P1构建和P2查询；资料采集、任务编排、图查询及统一回答器均沿用所属模块。
 
+## 双仓工作台
+
+按[操作与讲稿](../../demo/final/ItsDangerous-操作与讲稿.md)启动。「图谱查证问答」提供智能图谱查证、快速单轮回答和只查证据。智能模式先看工具条，再展开查证轨迹。显式路径和聚合子图分开显示，点选关系类型看方向。没有图时看「证据来源」。工具调用计数包含本地操作，新增模型请求单独计数。
+
+「交互图谱探查（0 费用）」可在「文件 AST 与演化」查看导入语句、合并记录与文件变更原文。参见[本机复验](../revision-checks.md#图谱查证与原文复验)。下文的双模切换与旧指标对应 v2。
+
 ## 2026-11-26 v2 升级摘要（便携实机工作台与离线回放）
 
 - **一键便携启动与 `full_history_v1` 对齐**：使用 `tools/serve_frozen.py` 配合 [便携示例配置](../../demo/final/itsdangerous.example.json) 与仓库根 `.streamlit/config.toml`（`toolbarMode = "minimal"` 隐藏 Deploy 栏）直接启动现场工作台；`app/backend.py` 已根据 `provider_balance` 自动选择 `FULL_HISTORY`。

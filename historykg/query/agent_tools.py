@@ -744,6 +744,26 @@ class GraphToolbox:
         return {"type": edge["type"], "evidence_level": level,
                 "from": _ref(origin), "to": _ref(target)}
 
+    def _edge_sources(self, edges, extra_source_ids=()):
+        evidence_ids = sorted({eid for edge in edges for eid in edge.get("evidence_ids") or []})
+        evidence = (
+            [item for item in self.graph["evidence"] if item["evidence_id"] in evidence_ids]
+            if isinstance(self.graph, dict)
+            else self.graph.fetch_evidence(self.dataset_id, evidence_ids)
+        ) if evidence_ids else []
+        source_ids = sorted({e["source_id"] for e in evidence} | set(extra_source_ids))
+        sources = {s["source_id"]: s for s in self._sources(ids=source_ids)} if source_ids else {}
+        for item in evidence:
+            source = sources.get(item["source_id"])
+            if (source and 0 <= item["start"] < item["end"] <= len(source["text"])
+                    and source["text"][item["start"]:item["end"]] == item["quote"]):
+                eid = item["evidence_id"]
+                self.path_evidence[eid] = {
+                    **item, "url": source["url"], "author": source["author"],
+                    "time": source["occurred_at"], "text_sha256": source["text_sha256"],
+                }
+        return sources
+
     def _edge_passages(self, edge, nodes, sources):
         kind = edge["type"]
         left, right = nodes.get(edge["from_id"]), nodes.get(edge["to_id"])
@@ -791,24 +811,28 @@ class GraphToolbox:
             src, dst = nodes_by_id.get(edge["from_id"]), nodes_by_id.get(edge["to_id"])
             if not src or not dst:
                 continue
-            key = (src["id"], dst["id"], edge["type"])
+            # The canvas groups historical file snapshots by path, as do the edge endpoints.
+            key = (_ref(src), _ref(dst), edge["type"])
             if key in seen_edges:
                 continue
             seen_edges.add(key)
             used_ids.update((src["id"], dst["id"]))
             graph_edges.append({
-                "from": _ref(src), "to": _ref(dst), "type": edge["type"],
+                "from": key[0], "to": key[1], "type": edge["type"],
                 "trust_tier": EDGE_SOURCES.get(edge["type"], ""),
             })
             if len(graph_edges) >= edge_limit:
                 break
-        node_list = [
-            nodes_by_id[eid] for eid in sorted(used_ids or nodes_by_id.keys())
-            if eid in nodes_by_id
-        ][:edge_limit + 4]
+        # Never truncate a connected endpoint before merging duplicate snapshot refs.
+        node_ids = sorted(used_ids) if used_ids else sorted(nodes_by_id)[:edge_limit + 4]
+        nodes = {}
+        for eid in node_ids:
+            entity = nodes_by_id[eid]
+            nodes.setdefault(_ref(entity), entity)
         return {
-            "graph_nodes": [{"id": e["id"], "ref": _ref(e), "type": e["type"],
-                             "label": (_properties_text(e) or e["id"])[:42]} for e in node_list],
+            "graph_nodes": [{"id": e["id"], "ref": ref, "type": e["type"],
+                             "label": (_properties_text(e) or e["id"])[:42]}
+                            for ref, e in nodes.items()],
             "graph_edges": graph_edges,
         }
 
@@ -870,6 +894,54 @@ class GraphToolbox:
             if key := _thread_ref(_ref(pr)):
                 passages.extend(self._status_passages(key)[:3])
         return _dedupe_passages(passages, limit=max_passages)
+
+    def _file_passages(self, path, imports, nodes, prs):
+        """Pair import statements and first-parent file changes with their exact sources."""
+        sources = self._edge_sources(imports)
+        passages = []
+        for edge in imports:
+            origin, target = nodes.get(edge["from_id"]), nodes.get(edge["to_id"])
+            if not origin or not target:
+                continue
+            props = origin["properties"]
+            expected = f"code:{props.get('commit_sha')}:{props.get('path')}"
+            for eid in edge.get("evidence_ids") or []:
+                evidence = self.path_evidence.get(eid)
+                source = sources.get(evidence["source_id"]) if evidence else None
+                if source and source["kind"] == "code" and source["origin_key"] == expected:
+                    part = self._passage(source, evidence["start"], evidence["end"],
+                                         evidence_role="Imports")
+                    passages.append({**part, "from": _ref(origin), "to": _ref(target)})
+                    break
+
+        for pr in prs:
+            ref = _ref(pr)
+            key = _thread_ref(ref)
+            if not key:
+                continue
+            status = self._status(key)
+            records = self._status_passages(key)
+            merge_fields = [p for p in records
+                            if {"merged", "merge_commit_sha"}.intersection(p["fields"])]
+            passages.extend({**p, "pr": ref} for p in (merge_fields or records[:3]))
+            if status.get("merged") is not True:
+                continue
+            sha = status.get("merge_commit_sha")
+            patch = self.receipts.get((sha, "first_parent_patch"))
+            if not patch:
+                continue
+            end = patch["git_metadata"].get("name_status_end", 0)
+            if not 0 < end <= len(patch["text"]):
+                continue
+            header = patch["text"][:end]
+            for match in re.finditer(r"[^\r\n]+", header):
+                if path in match.group().split("\t")[1:]:
+                    passages.append(self._passage(
+                        patch, match.start(), match.end(), evidence_role="first_parent_name_status",
+                        pr=ref, commit_sha=sha,
+                    ))
+                    break
+        return _dedupe_passages(passages)
 
     def _aggregate_files(self, commit_ids, limit=15):
         if not commit_ids:
@@ -935,24 +1007,7 @@ class GraphToolbox:
                       for p in page if kind in pairs[p]]
         pair_nodes = {key: nodes[key] for pair in page for key in pair}
 
-        evidence_ids = sorted({
-            eid for e in page_edges for eid in e.get("evidence_ids") or []
-        })
-        ev_records = (
-            [item for item in self.graph["evidence"] if item["evidence_id"] in evidence_ids]
-            if isinstance(self.graph, dict)
-            else self.graph.fetch_evidence(self.dataset_id, evidence_ids)
-        ) if evidence_ids else []
-        src_ids = sorted({item["source_id"] for item in ev_records})
-        srcs = {s["source_id"]: s for s in self._sources(ids=src_ids)} if src_ids else {}
-        for item in ev_records:
-            src = srcs.get(item["source_id"])
-            if (src and 0 <= item["start"] < item["end"] <= len(src["text"])
-                    and src["text"][item["start"]:item["end"]] == item["quote"]):
-                self.path_evidence[item["evidence_id"]] = {
-                    **item, "url": src["url"], "author": src["author"],
-                    "time": src["occurred_at"], "text_sha256": src["text_sha256"],
-                }
+        srcs = self._edge_sources(page_edges)
 
         def link_rows(kind):
             return [
@@ -1158,8 +1213,9 @@ class GraphToolbox:
                 **files_by_id, **{p["id"]: p for p in page_prs}, **commits,
                 **dec_by_id, **ast_entities,
             }
+            imports = [*imp_out[:8], *imp_in[:8]]
             page_edges = [
-                *imp_out[:8], *imp_in[:8], *def_edges[:6],
+                *imports, *def_edges[:6],
                 *[e for e in merged_edges if e["from_id"] in page_pr_ids],
                 *[e for e in touch_edges if e["from_id"] in page_commit_ids],
                 *[e for e in about_edges if e["to_id"] in (page_pr_ids | set(files_by_id))],
@@ -1173,7 +1229,7 @@ class GraphToolbox:
                 "imported_by_files": imported_by_files,
                 "decisions": all_decs,
                 **self._graph_view(nodes, page_edges, edge_limit=30),
-                "passages": self._pr_passages(page_prs, limit=3, max_passages=8),
+                "passages": self._file_passages(path, imports, nodes, page_prs),
             }
         if kind == "Developer":
             auth_edges = self._relations(types=["Authored"], from_ids=[entity["id"]])
@@ -1342,23 +1398,7 @@ class GraphToolbox:
             {**subjects, **{e["id"]: e for e in self._entities(ids=node_ids)}}
             if node_ids else subjects
         )
-        evidence_ids = sorted({eid for edge in relations.values() for eid in edge["evidence_ids"]})
-        evidence = (
-            [item for item in self.graph["evidence"] if item["evidence_id"] in evidence_ids]
-            if isinstance(self.graph, dict)
-            else self.graph.fetch_evidence(self.dataset_id, evidence_ids)
-        ) if evidence_ids else []
-        source_ids = sorted({e["source_id"] for e in evidence} | (set(node_ids) - nodes.keys()))
-        sources = {s["source_id"]: s for s in self._sources(ids=source_ids)} if source_ids else {}
-        for item in evidence:
-            source = sources.get(item["source_id"])
-            if (source and 0 <= item["start"] < item["end"] <= len(source["text"])
-                    and source["text"][item["start"]:item["end"]] == item["quote"]):
-                eid = item["evidence_id"]
-                self.path_evidence[eid] = {
-                    **item, "url": source["url"], "author": source["author"],
-                    "time": source["occurred_at"], "text_sha256": source["text_sha256"],
-                }
+        sources = self._edge_sources(relations.values(), set(node_ids) - nodes.keys())
         related_items = []
         for entity in subjects.values():
             related_items.extend(self._related(entity))

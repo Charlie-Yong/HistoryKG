@@ -5,11 +5,21 @@ Neo4j存储实体/关系与冻结来源、证据；本模块不采集、不推�
 
 ## 自主查证与单轮查询入口
 
-请求在 `filters.answer_mode` 选模式。默认 `kg_agent`，在 Neo4j 查局部实体和一至两跳关系，再读 SQLite 冻结原文或便携 Git 回执。`text_agent` 只通过原文检索导航，使用同一套模型和引文检查。`fast` 保留单轮接口，`evidence_only` 或旧名 `evidence` 只检索证据。界面只展示 `kg_agent`、`fast`、`evidence_only` 三档；`deep` 仅保留服务端旧接口兼容。
+请求在 `filters.answer_mode` 选模式。默认 `kg_agent`，使用 `historykg_investigation_v5` 按题选工具。多跳、文件依赖、版本差异或官方关闭盘点优先查图。若已定位单个 PR 且只核补丁或版本，可直接查 Git。`text_agent` 只通过原文检索导航，使用同一套模型和引文检查。`fast` 保留单轮接口，`evidence_only` 或旧名 `evidence` 只检索证据。界面只展示 `kg_agent`、`fast`、`evidence_only` 三档；`deep` 仅保留服务端旧接口兼容。
 
-多轮查证通过现有网关记录每次请求、缓存和账本。配置 `agent.reasoning_effort` 可设为 `low`（默认）、`medium`、`high` 或 `none`。`agent.max_steps` 可设为 1–6。每轮工具输出有字符预算，返回 `continuation` 时可续读当前页，目标自己的 `offset` 用于翻到下一页。模型未看到的片段编号不能引用。
+| 工具 | 用途与可核对内容 |
+| --- | --- |
+| `search_graph` | 按标题、关键词和代码符号找候选，预览用来定位原文。 |
+| `inspect_graph_entity` | 查邻居路径或聚合关系。文件聚合关联静态导入语句、PR 官方合并字段和第一父提交的文件变更行。 |
+| `read_source` | 读取讨论、发布说明、文件等冻结原文。 |
+| `check_git_evidence` | 按 PR 或提交核对补丁与标签可达性，区分正式版、预发布和普通标签。 |
+| `list_project_inventory` | 核对发布、文件、决策清单及冻结的 GraphQL 原文，留意覆盖范围。 |
 
-返回 `investigation_trace` 记录每轮工具、命中实体和路径、新增证据、耗时与 token。原有 `claims`、`evidence` 和 `paths` 字段仍可供工作台消费。便携 `git-evidence.jsonl` 可提供全量正式版核验、第一父提交补丁以及默认分支可读文本快照。过大的补丁保留有截断标注的前缀和完整文件统计。旧冻结包若无便携回执，可查询已有的 Git 记录，可用范围以返回状态为准。
+多轮查证通过现有网关记录每次请求、缓存和账本。配置 `agent.reasoning_effort` 可设为 `low`（默认）、`medium`、`high` 或 `none`。`agent.max_steps` 可设为 1–6。每轮 1–4 个工具共享 40,000 字符的输出预算。大聚合页分为子图与计数、明细、可引用原文，允许模型通过原工具单独传 `continuation` 续读。目标自己的 `offset` 用于翻到下一页。只有已返回给模型的原文编号才可引用。
+
+`investigation_trace` 记录每轮工具、命中实体、可见片段、耗时和 token。顶层 `paths` 存放显式路径，`graph_subgraph` 存放聚合子图。工作台统计当前可见的实体和关系，按标识去重并保留关系端点。单次工具记录与旧回执兼容方式见[接口说明](public_interfaces.md#查证轨迹)。
+
+便携 `git-evidence.jsonl` 可提供全量正式版核验、第一父提交补丁以及默认分支可读文本快照。过大的补丁保留有截断标注的前缀和完整文件统计。旧冻结包若无便携回执，可查询已有的 Git 记录，可用范围以返回状态为准。
 
 ## 2026-11-26 v2 升级摘要
 

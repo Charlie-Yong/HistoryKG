@@ -198,6 +198,71 @@ def test_page_continuation_limits_output_and_hidden_ids_cannot_be_cited(toolbox,
     assert result["status"] == "ok"
 
 
+def test_large_aggregate_keeps_graph_and_pages_each_quote_once(toolbox, monkeypatch):
+    graph = {"graph_nodes": [{"label": "图" * 35000}], "graph_edges": [{"type": "Imports"}]}
+    proofs = [{"passage_id": i, "quote": "证" * 3000} for i in range(6)]
+    raw = {"view": "aggregate", "items": [{**graph, "passages": proofs}]}
+    monkeypatch.setattr(toolbox, "execute", lambda tool, args: raw)
+    args = {"entity_refs": ["File:src/clock.py"], "view": "aggregate"}
+    continuations = {}
+    seen = []
+    for step in (1, 2):
+        batch = CallTools.model_validate(tools(("inspect_graph_entity", args)))
+        results, calls = _execute_batch(batch, toolbox, step, continuations)
+        assert len(gateway.canonical(results)) <= MAX_TOOL_CHARACTERS
+        result = results[0]
+        if step == 1:
+            assert result["items"][0] == graph and calls[0]["graph_edges"] == 1
+            args = {"continuation": result["continuation"]}
+        else:
+            assert "continuation" not in result and calls[0]["graph_edges"] == 0
+        seen.extend(row["passage"] for row in result["items"] if "passage" in row)
+    assert seen == proofs == raw["items"][0]["passages"]
+
+
+def test_parallel_git_and_aggregate_show_graph_before_detail_page(toolbox, monkeypatch):
+    graph = {"entity": "Release:1.1", "graph_nodes": [{"label": "图" * 8000}],
+             "graph_edges": [{"type": "MergedAs"}]}
+    details = [{"title": "题" * 18000}]
+    proof = {"passage_id": 1, "quote": "引文"}
+
+    def execute(tool, args):
+        if tool == "check_git_evidence":
+            return {"items": [{"git": "录" * 12000}]}
+        item = {**graph, "pull_requests": details, "passages": [proof]}
+        return {"view": "aggregate", "items": [item]}
+
+    monkeypatch.setattr(toolbox, "execute", execute)
+    action = CallTools.model_validate(tools(
+        ("check_git_evidence", {}), ("check_git_evidence", {}),
+        ("inspect_graph_entity", {"view": "aggregate"}),
+    ))
+    continuations = {}
+    results, calls = _execute_batch(action, toolbox, 1, continuations)
+    assert len(gateway.canonical(results)) <= MAX_TOOL_CHARACTERS
+    assert results[2]["items"] == [graph]
+    assert calls[2]["has_more"] and calls[2]["passages"] == 0 and calls[2]["graph_edges"] == 1
+    token = results[2]["continuation"]
+    more = CallTools.model_validate(tools(("inspect_graph_entity", {"continuation": token})))
+    results, calls = _execute_batch(more, toolbox, 2, continuations)
+    assert results[0]["items"][0]["pull_requests"] == details
+    assert results[0]["items"][1]["passage"] == proof
+    assert calls[0]["passages"] == 1 and not calls[0].get("has_more")
+
+
+def test_trace_distinguishes_more_prs_from_end_of_aggregate(toolbox, monkeypatch):
+    def execute(tool, args):
+        return {"view": "aggregate", "items": [{"next_offset": None if args.get("offset") else 12}]}
+
+    monkeypatch.setattr(toolbox, "execute", execute)
+    batch = CallTools.model_validate(tools(
+        ("inspect_graph_entity", {"view": "aggregate"}),
+        ("inspect_graph_entity", {"view": "aggregate", "offset": 12}),
+    ))
+    _, calls = _execute_batch(batch, toolbox, 1, {})
+    assert calls[0]["has_more"] and not calls[1].get("has_more")
+
+
 @pytest.mark.parametrize("size", [15_000, 50_000])
 def test_oversized_tool_row_continuation_advances(toolbox, monkeypatch, size):
     following = {"ref": "PR#7"}
@@ -383,6 +448,10 @@ def test_agent_aggregate_propagates_graph_subgraph_and_trace_counts(toolbox, tmp
     assert result["status"] == "ok"
     assert result["paths"] == []
     assert result["graph_subgraph"]["nodes"] and result["graph_subgraph"]["edges"]
+    call = result["investigation_trace"][0]["tool_calls"][0]
+    assert call["path_count"] == 0
+    assert call["graph_edges"] == call["paths"] == len(result["graph_subgraph"]["edges"])
+    assert call["graph_nodes"] == len(result["graph_subgraph"]["nodes"])
     assert result["investigation_trace"][0]["paths"] > 0
     assert result["investigation_trace"][0]["entities"] > 0
 

@@ -364,7 +364,11 @@ def _show_file_ast(dataset_id: str, overview: dict):
             for dec in decs:
                 linked = f"（`{dec['linked_ref']}`）" if dec.get("linked_ref") else ""
                 st.markdown(f"- **[{dec.get('status')}]**{linked} {dec.get('statement')}")
-    _render_passages(item.get("passages") or [], heading="相关 PR 官方状态原文")
+    passages = item.get("passages") or []
+    _render_passages([p for p in passages if p.get("evidence_role") == "Imports"],
+                     heading="导入语句原文")
+    _render_passages([p for p in passages if p.get("evidence_role") != "Imports"],
+                     heading="PR 合并记录与文件变更原文")
 
 
 def _show_developers_and_decisions(dataset_id: str, overview: dict):

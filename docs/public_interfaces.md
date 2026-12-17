@@ -1,7 +1,15 @@
 # 公共数据和构建接口
 
-P1维护，契约1.4.1。输入是公开GitHub Python仓库URL，正常建图不填线程号、SHA或路径。
+P1 维护，契约 1.4.2，兼容 1.4.1 冻结记录。输入是公开GitHub Python仓库URL，正常建图不填线程号、SHA或路径。
 项目历史采集与基础讨论检索归P4，代码版本事实归P3，Decision归P4，图/检索归P2。
+
+## 查证轨迹
+
+多步查询结果可附带 `investigation_trace`。每步的 `tool_calls` 按实际执行记录工具、参数、耗时与可见片段数。前端分别显示工具调用次数与 `usage.new_requests`，后者只统计新增模型请求。
+
+- 新记录用 `path_count` 表示本次返回的显式路径数，用 `graph_nodes` 和 `graph_edges` 表示这一页的聚合实体数与关系数。跨页可能重合，界面以去重后的图为准。
+- `has_more` 表示可继续取结果，`output_status` 提示当前输出大小限制。无对应状态时可省略这些字段。
+- 工具和步骤上的旧计数 `paths` 兼容路径与聚合关系合计。结果顶层的 `paths` 是显式路径列表，即使为空，也可以从 `graph_subgraph.nodes` 与 `graph_subgraph.edges` 展示子图。旧回执缺少细分字段时按原记录展示。详见[图谱查询](graph_query.md#自主查证与单轮查询入口)。
 
 ## 公共记录
 
