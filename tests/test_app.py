@@ -445,15 +445,16 @@ def test_agent_telemetry_trace_badges_and_relation_graph():
         assert metrics["逐字校验引文"] == "1 条"
         assert metrics["新增模型调用"] == "3 次"
         labels = [item.label for item in page.expander]
-        assert any("查证轨迹（图谱导航过程）· 3 步 / 2 轮工具" in label for label in labels)
+        assert any("查证轨迹 · 3 步 / 2 轮工具" in label for label in labels)
         assert any("展开证据 1 · [官方API]" in label for label in labels)
         rendered = "\n".join(item.value for item in page.markdown)
         assert "先查打包配置迁移的 PR 与文件变化" in rendered
-        assert "`搜图谱目录`" in rendered and "`search_graph`" in rendered
+        assert "`搜索候选`" in rendered and "`search_graph`" in rendered
         assert "`核验 Git 版本与补丁`" in rendered and "`check_git_evidence`" in rendered
-        assert "`精读完整原文`" in rendered and "`read_source`" in rendered
-        assert any("Neo4j 路径 1 条 · 新增冻结原文 3 段" in item.value
-                   for item in page.caption)
+        assert "`查阅原文`" in rendered and "`read_source`" in rendered
+        assert "工具调用 3 次" in rendered and "搜索候选 × 1" in rendered
+        assert any("路径 1 条" in item.value for item in page.caption)
+        assert any("新增冻结原文 3 段" in item.value for item in page.caption)
         assert any(item.value == "Neo4j 关系路径图" for item in page.subheader)
         assert any("#326" in item.value and "合并为" in item.value
                    for item in page.markdown)
@@ -696,6 +697,11 @@ def test_graph_canvas_normalizes_parallel_edges_and_escapes_xss():
 def test_format_claim_markdown_separates_chinese_punctuation_from_urls():
     from app.visuals import format_claim_markdown
 
+    assert format_claim_markdown("src/__init__.py 中的 `__version__`") == (
+        "src/`__init__`.py 中的 `__version__`"
+    )
+    url = "https://github.com/pallets/itsdangerous/blob/main/src/__init__.py"
+    assert format_claim_markdown(url) == url
     raw = "参见 https://github.com/pallets-eco/blinker/pull/57，指向 Issue #56。"
     assert format_claim_markdown(raw) == (
         "参见 https://github.com/pallets-eco/blinker/pull/57 ，指向 Issue #56。"
@@ -709,25 +715,67 @@ def test_kg_agent_subgraph_renders_metrics_and_table_when_paths_empty():
         "nodes": [
             {"id": "pr141", "ref": "PR#141", "type": "PullRequest", "label": "Move version"},
             {"id": "iss128", "ref": "Issue#128", "type": "Issue", "label": "Version in pyproject"},
-            {"id": "pr57", "ref": "PR#57", "type": "PullRequest", "label": "Unmerged draft"},
+            # Legacy aggregates can have an edge whose endpoint label was truncated.
         ],
         "edges": [
             {"from": "PR#141", "to": "Issue#128", "type": "Closes", "trust_tier": "官方API"},
             {"from": "PR#57", "to": "Issue#128", "type": "ClaimsToClose", "trust_tier": "文本声称"},
         ],
     }
-    response["investigation_trace"][0]["tool_calls"][0].update(graph_nodes=3, graph_edges=2)
+    response["investigation_trace"][0]["tool_calls"] = [
+        {"tool": "inspect_graph_entity", "args": {"view": "aggregate"}, "paths": 2},
+        {"tool": "inspect_graph_entity", "args": {"view": "aggregate"}, "paths": 2,
+         "graph_nodes": 3, "graph_edges": 2, "path_count": 0},
+    ]
     with patch("app.backend.get", return_value=JOB), \
-         patch("app.backend.ask", return_value=response):
+         patch("app.backend.ask", return_value=response) as ask:
         page = observed(JOB).run()
         page.text_input[1].set_value("盘点官方 Closes")
         next(b for b in page.button if b.label == "查询").click().run()
         assert not page.exception
         metrics = {item.label: (item.value, item.delta) for item in page.metric}
-        assert metrics["Neo4j 关系路径"] == ("2 条关系", "子图 3 实体")
+        assert metrics["子图关系"] == ("2 条", "3 个实体")
+        assert any("聚合关系 2 条" in c.value for c in page.caption)
+        assert not any("路径 2 条" in c.value for c in page.caption)
         assert any("子图 3 点/2 边" in c.value for c in page.caption)
         assert any("展开子图关系明细（2 条）" == e.label for e in page.expander)
-        assert not any("没有返回可展示的 Neo4j 关系路径" in c.value for c in page.caption)
+        assert any(t.value == "PR#141 → 官方关闭 → Issue#128" for t in page.text)
+        page.get("pills")[0].set_value("ClaimsToClose").run()
+        assert not page.exception and ask.call_count == 1
+        assert any(t.value == "PR#57 → 声明关闭 → Issue#128" for t in page.text)
+
+
+@pytest.mark.parametrize("node_only", [False, True])
+def test_agent_distinguishes_candidates_from_graph_edges(node_only):
+    response = agent_result()
+    response["paths"] = []
+    response["query_mode"] = "kg_agent" if node_only else "text_agent"
+    response["evidence"] = [{**EVIDENCE, "source_kind": "git_output"}]
+    if node_only:
+        response["graph_subgraph"] = {
+            "nodes": [{"id": "pr", "type": "PullRequest", "ref": "PR#7", "label": "Fix"}],
+            "edges": [],
+        }
+    row = response["investigation_trace"][0]
+    call = row["tool_calls"][0]
+    call.update(paths=0, entities=9)
+    row["tool_calls"] = [call, {**call, "entities": 0, "error": "无效参数"}]
+    response["investigation_trace"] = [row]
+    with patch("app.backend.get", return_value=JOB), \
+         patch("app.backend.ask", return_value=response):
+        page = observed(JOB).run()
+        page.text_input[1].set_value("核对记录")
+        next(b for b in page.button if b.label == "查询").click().run()
+        assert not page.exception
+        metrics = {item.label: item.value for item in page.metric}
+        text = "\n".join(item.value for item in [*page.markdown, *page.caption])
+        assert "搜索候选 × 2（1 次报错）" in text and "候选实体 9" in text
+        assert "Cypher 按需子图" not in text and "Neo4j 关系路径" not in metrics
+        if node_only:
+            assert metrics["子图实体"] == "1 个"
+        else:
+            assert metrics["关系图"] == "未返回关系"
+            assert "冻结 Git 输出 1 段" in text
 
 
 def test_workspace_explorer_runs_zero_llm_overview_and_project_audit(tmp_path, monkeypatch):

@@ -31,6 +31,7 @@ from app.visuals import (
     ordered_paths,
     path_evidence,
     relation_evidence_levels,
+    source_kind_label,
     tool_argument_text,
 )
 from historykg.contracts import STAGES, BuildJob_v1, QueryResult_v1
@@ -151,7 +152,7 @@ def show_gaps(gaps, *, instance, full_history=False):
                 st.write(f"{names.get(reason, reason)}：{count} 项")
             for gap in gaps:
                 if isinstance(gap, str):
-                    st.write(gap)
+                    st.write(format_claim_markdown(gap))
             if reasons:
                 with st.expander("逐项缺口详情", key=f"{instance}gaps", on_change="rerun") as panel:
                     if panel.open:
@@ -283,11 +284,26 @@ def show_investigation_trace(value):
     if not trace:
         return
     tool_rounds = sum(bool(row.get("tool_calls")) for row in trace)
+    calls = [call for row in trace for call in row.get("tool_calls") or []]
+    counts = Counter(call.get("tool", "") for call in calls)
+    failures = Counter(call.get("tool", "") for call in calls if call.get("error"))
+    if calls:
+        labels = []
+        for name, count in counts.items():
+            label = f"{TOOL_LABELS.get(name, name)} × {count}"
+            if failures[name]:
+                label += f"（{failures[name]} 次报错）"
+            labels.append(f'<span class="hk-strip-text">{escape(label)}</span>')
+        st.markdown(
+            '<div class="hk-strip"><span class="hk-pill hk-pill-teal">'
+            f'工具调用 {len(calls)} 次</span>{"".join(labels)}</div>',
+            unsafe_allow_html=True,
+        )
     with st.expander(
-        f"查证轨迹（图谱导航过程）· {len(trace)} 步 / {tool_rounds} 轮工具",
+        f"查证轨迹 · {len(trace)} 步 / {tool_rounds} 轮工具",
         expanded=False,
     ):
-        st.caption("每一步都是模型在本机只读工具上的实际操作；路径与原文均来自冻结数据。")
+        st.caption("每轮可调用多个工具。下方按各次返回计数，画布合并同名引用、补齐关系两端，并按起点、关系和终点去重。")
         for row in trace:
             step = row.get("step", "?")
             title = row.get("thought_summary") or (
@@ -299,7 +315,7 @@ def show_investigation_trace(value):
                 if not calls:
                     st.caption("本轮未调用工具，仅整理已读证据。")
                 for call in calls:
-                    tool = call.get("tool", "")
+                    tool = escape(call.get("tool", ""))
                     args = tool_argument_text(tool, call.get("args") or {})
                     st.markdown(
                         f"`{TOOL_LABELS.get(tool, tool)}` · `{tool}`  "
@@ -307,27 +323,48 @@ def show_investigation_trace(value):
                         unsafe_allow_html=True,
                     )
                     tool_bits = [f"工具耗时 {duration_text(call.get('duration_ms'))}"]
-                    if call.get("entities"):
-                        tool_bits.append(f"实体 {call['entities']}")
-                    if call.get("paths"):
-                        tool_bits.append(f"路径 {call['paths']}")
+                    aggregate = (call.get("args") or {}).get("view") == "aggregate"
                     if call.get("graph_nodes") or call.get("graph_edges"):
                         tool_bits.append(
                             f"子图 {call.get('graph_nodes', 0)} 点/{call.get('graph_edges', 0)} 边"
                         )
+                    elif aggregate and "graph_edges" not in call:
+                        tool_bits.append(f"聚合关系 {call.get('paths', 0)} 条")
+                    elif call.get("entities"):
+                        noun = "候选实体" if tool == "search_graph" else "实体"
+                        tool_bits.append(f"{noun} {call['entities']}")
+                    if call.get("path_count"):
+                        tool_bits.append(f"路径 {call['path_count']} 条")
+                    elif ("path_count" not in call and not aggregate and call.get("paths")
+                          and not call.get("graph_edges")):
+                        tool_bits.append(f"路径 {call['paths']} 条")
                     if call.get("passages"):
                         tool_bits.append(f"可见原文 {call['passages']}")
+                    if call.get("output_status") == "row_too_large_for_batch":
+                        tool_bits.append("单条记录超出本轮上限，已跳过")
+                    elif call.get("output_status") == "retry_in_solo_continuation":
+                        tool_bits.append("本轮空间不足，需单独续查")
+                    elif call.get("has_more"):
+                        tool_bits.append("还有下一页")
                     if call.get("error"):
                         tool_bits.append(f"错误：{call['error']}")
                     st.caption(" · ".join(tool_bits))
                 st.caption(
-                    f"Neo4j 路径 {row.get('paths', 0)} 条"
-                    f" · 新增冻结原文 {row.get('new_evidence', 0)} 段"
+                    f"新增冻结原文 {row.get('new_evidence', 0)} 段"
                     f" · 单步总耗时 {duration_text(row.get('duration_ms'))}"
                 )
 
 
-def show_telemetry(value, *, evidence_only, instance="live"):
+def displayed_evidence_ids(value):
+    ids = {eid for claim in value["claims"] for eid in claim.get("evidence_ids", [])}
+    ids.update(value.get("lookup_evidence_ids") or [])
+    mode = (value["query"].get("filters") or {}).get("answer_mode")
+    if not ids and not value["claims"] and mode in {"evidence", "evidence_only"}:
+        ids.update(item["evidence_id"] for item in value["evidence"][:8])
+    return ids
+
+
+def show_telemetry(value, subgraph, *, evidence_only, instance="live"):
     filters = value["query"].get("filters") or {}
     requested_mode = filters.get("answer_mode")
     display_mode = mode_label(requested_mode, replay=instance.startswith("replay-"))
@@ -338,15 +375,7 @@ def show_telemetry(value, *, evidence_only, instance="live"):
         steps = 1
     else:
         steps = 0
-    cited = {
-        evidence_id
-        for claim in value.get("claims", [])
-        for evidence_id in claim.get("evidence_ids", [])
-    }
-    if not cited:
-        cited.update(value.get("lookup_evidence_ids") or [])
-    if not cited and not value.get("claims"):
-        cited.update(item["evidence_id"] for item in value.get("evidence", []))
+    cited = displayed_evidence_ids(value)
     usage = value.get("usage") or {}
     calls = 0 if evidence_only else int(
         usage.get("new_requests", usage.get("actual_requests", 0)) or 0
@@ -355,9 +384,8 @@ def show_telemetry(value, *, evidence_only, instance="live"):
     if total is None and trace:
         total = sum(float(row.get("duration_ms") or 0) for row in trace)
     paths = value.get("paths") or []
-    sg = value.get("graph_subgraph") or {}
-    sg_nodes = sg.get("nodes") or []
-    sg_edges = sg.get("edges") or []
+    sg_nodes = subgraph["nodes"]
+    sg_edges = subgraph["edges"]
 
     columns = st.columns([1.95, 0.9, 0.85, 1.3, 1.2, 1.55], gap="small")
     columns[0].metric("当前模式", display_mode)
@@ -365,19 +393,18 @@ def show_telemetry(value, *, evidence_only, instance="live"):
     columns[2].metric("查证步数", f"{steps} 步")
     if paths:
         columns[3].metric("Neo4j 关系路径", f"{len(paths)} 条")
-    elif sg_edges or sg_nodes:
-        columns[3].metric(
-            "Neo4j 关系路径",
-            f"{len(sg_edges)} 条关系",
-            f"子图 {len(sg_nodes)} 实体",
-            delta_color="off",
-        )
+    elif sg_edges:
+        columns[3].metric("子图关系", f"{len(sg_edges)} 条", f"{len(sg_nodes)} 个实体",
+                          delta_color="off", delta_arrow="off")
+    elif sg_nodes:
+        columns[3].metric("子图实体", f"{len(sg_nodes)} 个", "未返回关系",
+                          delta_color="off", delta_arrow="off")
     else:
-        columns[3].metric("Neo4j 关系路径", "0 条")
+        columns[3].metric("关系图", "未返回关系")
     columns[4].metric("逐字校验引文", f"{len(cited)} 条")
     if evidence_only:
         columns[5].metric("新增模型调用", "0 次模型调用",
-                          "离线严格零调用", delta_color="off")
+                          "离线严格零调用", delta_color="off", delta_arrow="off")
     else:
         columns[5].metric("新增模型调用", f"{calls} 次")
     if evidence_only:
@@ -393,7 +420,35 @@ def evidence_links(ids, evidence_index, anchor_prefix):
     )
 
 
-def show_relation_card(value, evidence_index, anchor_prefix, relation_levels):
+def show_relation_examples(subgraph, anchor_prefix):
+    edges = subgraph["edges"]
+    counts = Counter(edge["type"] for edge in edges)
+    selected = st.pills(
+        "按关系类型查看实例", list(counts), default=next(iter(counts)),
+        format_func=lambda kind: f"{RELATION_NAMES.get(kind, kind)} {counts[kind]}",
+        key=f"{anchor_prefix}relation-type", label_visibility="collapsed",
+    )
+    if not selected:
+        return
+    examples = [edge for edge in edges if edge["type"] == selected]
+    names = {
+        node["key"]: node["title"] if node["type"] == "File" else node["short"]
+        for node in subgraph["nodes"]
+    }
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.badge(examples[0]["trust_tier"], color="blue")
+        st.caption(f"{selected} · 图中 {len(examples)} 条")
+    # For dependencies show both directions around the same file, when available.
+    first = examples[0]
+    if selected == "Imports":
+        reverse = next((edge for edge in examples if edge["to"] == first["from"]), None)
+        if reverse:
+            examples = [first, reverse]
+    for edge in examples[:2]:
+        st.text(f"{names[edge['from']]} → {edge['cn_name']} → {names[edge['to']]}")
+
+
+def show_relation_card(value, subgraph, evidence_index, anchor_prefix, relation_levels):
     kind = value["query"].get("kind")
     filters = value["query"].get("filters") or {}
     requested_mode = filters.get("answer_mode")
@@ -404,25 +459,28 @@ def show_relation_card(value, evidence_index, anchor_prefix, relation_levels):
         if kind == "compare"
         else "Neo4j 关系路径图"
     )
-    st.subheader(title)
-    paths = ordered_paths(value["paths"], value["claims"], value["evidence"])
-    subgraph = normalize_subgraph(value.get("graph_subgraph"), paths)
+    paths = value["paths"]
     if not paths and not (subgraph["nodes"] or subgraph["edges"]):
-        st.caption("本次查询没有返回可展示的 Neo4j 关系路径。")
+        st.subheader("证据来源")
+        cited = displayed_evidence_ids(value)
+        sources = Counter(source_kind_label(e) for e in value["evidence"]
+                          if e["evidence_id"] in cited)
+        if sources:
+            st.write(" · ".join(f"{kind} {count} 段" for kind, count in sources.items()))
+            st.caption("本次未返回关系图。展开引文可核对原文和出处。")
+        else:
+            st.caption("本次没有可展示的关系或引用。")
         return []
 
+    st.subheader(title if paths else "本次子图")
     if subgraph["nodes"] or subgraph["edges"]:
         mode_note = " · 离线查证" if requested_mode in {"evidence", "evidence_only"} else ""
-        if paths:
-            st.caption(
-                f"{len(paths)} 条可查看的显式图谱路径 · 交互子图含 {subgraph['node_count']} 实体"
-                f" / {subgraph['edge_count']} 关系{mode_note}"
-            )
-        else:
-            st.caption(
-                f"本次 Neo4j 聚合查证命中 {subgraph['node_count']} 个实体、"
-                f"{subgraph['edge_count']} 条有向关系（实线=官方/Git/AST，虚线=文本声称，点线=LLM）"
-            )
+        st.caption(
+            f"当前图中 {subgraph['node_count']} 个实体 · {subgraph['edge_count']} 条关系"
+            f"{mode_note}。图中只展示本次返回的关系，逐项依据见回答引文。"
+        )
+        if subgraph["edges"]:
+            show_relation_examples(subgraph, anchor_prefix)
         html = render_graph_html(subgraph, height=520, title=title)
         st.iframe(html, width="stretch", height=520)
 
@@ -433,9 +491,9 @@ def show_relation_card(value, evidence_index, anchor_prefix, relation_levels):
             ):
                 st.table([
                     {
-                        "起点": edge["from"],
+                        "起点": format_claim_markdown(edge["from"]),
                         "关系": f"{edge['cn_name']} ({edge['type']})",
-                        "终点": edge["to"],
+                        "终点": format_claim_markdown(edge["to"]),
                         "证据层级": edge["trust_tier"],
                     }
                     for edge in subgraph["edges"]
@@ -541,16 +599,14 @@ def show_result(result, *, instance="live", full_history=False, repo=None):
     relation_levels = relation_evidence_levels(value.get("paths", []))
     anchors_shown = set()
     citation_ids = list(value.get("lookup_evidence_ids", []))
-    has_visual = bool(
-        value.get("paths")
-        or value.get("timeline")
-        or (value.get("graph_subgraph") or {}).get("nodes")
-        or (value.get("graph_subgraph") or {}).get("edges")
-    )
+    value["paths"] = ordered_paths(value["paths"], value["claims"], evidence)
+    subgraph = normalize_subgraph(value.get("graph_subgraph"), value["paths"])
+    has_graph = bool(value["paths"] or subgraph["nodes"])
+    has_visual = has_graph or bool(value.get("timeline"))
     st.divider()
     with st.container(border=True):
         st.caption("你的问题")
-        st.write(value["query"].get("question") or "查询结果")
+        st.write(format_claim_markdown(value["query"].get("question") or "查询结果"))
         query_exp = value.get("query_expansion") or {}
         expanded_terms = query_exp.get("terms") or []
         code_symbols = query_exp.get("code_symbols") or []
@@ -573,11 +629,12 @@ def show_result(result, *, instance="live", full_history=False, repo=None):
             st.caption("检索理解（不改原问题）：" + " · ".join(understand_parts))
         if has_visual:
             st.markdown(f"[跳到交互图谱](#{anchor_prefix}visual)")
-    show_telemetry(value, evidence_only=evidence_only, instance=instance)
+    show_telemetry(value, subgraph, evidence_only=evidence_only, instance=instance)
     timings = value.get("timings_ms") or {}
     details = []
-    if value.get("query_mode"):
-        details.append("Cypher 按需子图" if value["query_mode"] != "snapshot" else "全图快照")
+    retrieval = {"cypher_subgraph": "Cypher 按需子图", "snapshot": "全图快照"}
+    if value.get("query_mode") in retrieval:
+        details.append(retrieval[value["query_mode"]])
     if timings.get("retrieve_graph") is not None:
         details.append(f"图谱检索 {timings['retrieve_graph']:.0f} ms")
     if timings.get("expand_ms") is not None:
@@ -650,16 +707,16 @@ def show_result(result, *, instance="live", full_history=False, repo=None):
             st.markdown(f'<a id="{anchor_prefix}visual"></a>', unsafe_allow_html=True)
         if value.get("timeline"):
             citation_ids.extend(show_timeline(value, evidence_index, anchor_prefix))
-            if value["paths"]:
+            if has_graph:
                 with st.expander("查看关联路径"):
                     citation_ids.extend(
                         show_relation_card(
-                            value, evidence_index, anchor_prefix, relation_levels
+                            value, subgraph, evidence_index, anchor_prefix, relation_levels
                         )
                     )
         else:
             citation_ids.extend(
-                show_relation_card(value, evidence_index, anchor_prefix, relation_levels)
+                show_relation_card(value, subgraph, evidence_index, anchor_prefix, relation_levels)
             )
         citation_ids.extend(
             show_git_checks(
@@ -845,7 +902,7 @@ def question_form(job):
     chosen_question = None
     if submitted and question.strip():
         chosen_question = question.strip()
-    elif job.get("repo") == "pallets/itsdangerous":
+    if job.get("repo") == "pallets/itsdangerous":
         st.caption("快速演示示例（点击直接提问）：")
         cols = st.columns(len(its_core_examples))
         for idx, (col, (ex_q, tag)) in enumerate(zip(cols, its_core_examples, strict=True)):

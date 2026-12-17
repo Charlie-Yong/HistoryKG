@@ -80,7 +80,7 @@ $env:PYTHONPATH = 'source'
 
 页面中有三种模式：
 
-- 「智能图谱查证（默认推荐）」调用模型，沿显式图谱检索并展示证据轨迹。
+- 「智能图谱查证（默认推荐）」由模型按题选工具。看工具条了解用了什么，展开「查证轨迹」看每步证据。点「AST 依赖演化」可在「本次子图」核对导入方向。只返回原文或补丁时看「证据来源」。
 - 「快速单轮回答」用于单轮对照。
 - 「只查证据（可离线）」严格不调用模型，只查本机 Neo4j 与冻结原文。
 
@@ -88,14 +88,20 @@ $env:PYTHONPATH = 'source'
 切换「只查证据（可离线）」再提交同一道题。页面没有命中时按证据缺口解释，不能据此断言
 历史中一定不存在该记录。
 
+### 单仓演示例题
+
+查文件依赖时，打开「交互图谱探查（0 费用）」→「文件 AST 与演化」，选 `src/itsdangerous/signer.py`。在「导入语句原文」核对它导入的 2 个模块和导入它的 6 个文件。在「PR 合并记录与文件变更原文」找到同一 PR 的合并提交和文件变更行。此操作使用本地冻结数据，适合离线演示。
+
+输入“PR #372 改动了哪些文件？”先查合并字段中的 `53efacdf`，再核对 `CHANGES.rst` 和 `pyproject.toml`。离线查询可展示文件路径。若要讲最低 Python 版本从 3.7 改到 3.8，请打开包内 `frozen/git-evidence.jsonl`，搜索该提交的 `first_parent_patch`，核对 `requires-python` 的减行与加行。Blinker 关闭审计需要另备双仓工作台。
+
 ## 录制回放
 
-Neo4j 不可用或现场需要秒级兜底时，在解压根目录运行：
+在第二个终端进入解压根目录，提前启动回放并打开 http://127.0.0.1:8518 。8517 留给现场查新题。
 
 ```sh
 HISTORYKG_REPLAY_FILE=materials/itsdangerous-replay.json \
   PYTHONPATH=source .venv/bin/python -m streamlit run source/app/main.py \
-  --server.address 127.0.0.1 --server.port 8517
+  --server.address 127.0.0.1 --server.port 8518 --server.headless true
 ```
 
 Windows PowerShell 对应命令：
@@ -103,7 +109,7 @@ Windows PowerShell 对应命令：
 ```powershell
 $env:HISTORYKG_REPLAY_FILE = 'materials/itsdangerous-replay.json'
 $env:PYTHONPATH = 'source'
-.\.venv\Scripts\python.exe -m streamlit run source/app/main.py --server.address 127.0.0.1 --server.port 8517
+.\.venv\Scripts\python.exe -m streamlit run source/app/main.py --server.address 127.0.0.1 --server.port 8518 --server.headless true
 ```
 
 该入口只展示 `itsdangerous-replay.json` 中已录制的 6 道题和原始响应，不启动图谱构建，
@@ -118,6 +124,6 @@ $env:PYTHONPATH = 'source'
 - `materials/ItsDangerous-技术报告.md` 是历史 Markdown 源稿，版式、页数和部分实验表述与修订版
   PDF 不完全一致。课堂陈述和页数核对以修订版 PDF 为准。
 
-打包者若显式指定旧版 PPTX 或 PDF，包内固定素材名仍会保持不变。收到包后应先核对文件标题、
+打包者若显式指定候选稿或旧版 PPTX、PDF，包内固定素材名仍会保持不变。收到包后应先核对文件标题、
 页数和 `SHA256SUMS.json`，再决定课堂使用版本。历史分数、抽取口径和版本材料不得跨版相加。
 `materials/ItsDangerous-LICENSE.txt` 保留目标仓库的许可原文。其他授权信息见 包内的 `source/THIRD_PARTY_NOTICES.md`。

@@ -18,11 +18,11 @@ MODE_LABELS = {
     "deep": "深度回答（旧版）",
 }
 TOOL_LABELS = {
-    "search_graph": "搜图谱目录",
+    "search_graph": "搜索候选",
     "inspect_graph_entity": "沿 Neo4j 查关系",
-    "read_source": "精读完整原文",
+    "read_source": "查阅原文",
     "check_git_evidence": "核验 Git 版本与补丁",
-    "list_project_inventory": "盘点版本/文件树",
+    "list_project_inventory": "盘点清单",
 }
 EVIDENCE_LEVELS = ("官方API", "Git实证", "AST静态", "文本声称", "LLM抽取")
 EVIDENCE_COLORS = {
@@ -86,7 +86,7 @@ NODE_TYPES = {
     "SourceDocument": ("原文", "#536F78"),
 }
 RELATION_NAMES = {
-    "HasRelease": "发布版本", "ClaimsToClose": "声明关闭", "Closes": "关闭",
+    "HasRelease": "发布版本", "ClaimsToClose": "声明关闭", "Closes": "官方关闭",
     "MergedAs": "合并为", "Authored": "创建", "Merged": "合并", "Touches": "修改文件",
     "Defines": "定义", "ReachableIn": "可达于版本", "MentionsPR": "提到 PR",
     "ChangesTo": "演变为", "Imports": "导入", "ABOUT": "涉及", "EVIDENCED_BY": "由原文支持",
@@ -115,8 +115,12 @@ _URL_CJK_PUNCT_RE = re.compile(r"(https?://[^\s<>()]+?)([，。；：、）！�
 
 
 def format_claim_markdown(text):
-    """Prevent markdown autolink from absorbing trailing Chinese punctuation after bare URLs."""
-    return _URL_CJK_PUNCT_RE.sub(r"\1 \2", str(text or ""))
+    """Keep Python dunders visible without altering inline code or autolink targets."""
+    text = _URL_CJK_PUNCT_RE.sub(r"\1 \2", str(text or ""))
+    return re.sub(
+        r"`[^`]*`|https?://\S+|(__[A-Za-z]\w*?__)",
+        lambda m: f"`{m[1]}`" if m[1] else m[0], text,
+    )
 
 
 def relation_evidence_levels(paths):
@@ -189,6 +193,9 @@ def source_ref_label(item):
     match = re.search(r"github\.com/[^/]+/[^/]+/commit/([0-9a-fA-F]+)", url)
     if match:
         return f"提交 {match.group(1)[:12]}"
+    match = re.search(r"github\.com/[^/]+/[^/]+/blob/[^/]+/(.+)", url)
+    if match:
+        return match.group(1).split("#")[0]
     if re.search(r"github\.com/repos/[^/]+/[^/]+/releases", url):
         return "正式版清单"
     return ""
@@ -196,7 +203,7 @@ def source_ref_label(item):
 
 def evidence_card_label(item):
     source = source_kind_label(item)
-    ref = source_ref_label(item)
+    ref = format_claim_markdown(source_ref_label(item))
     return f"{ref} · {source}" if ref else source
 
 
@@ -218,13 +225,14 @@ def tool_argument_text(tool, args):
         "limit": "上限",
         "include_patch": "含补丁",
         "max_chars_per_target": "每项字符",
+        "max_patch_chars": "补丁字符",
     }
     view_names = {"aggregate": "聚合总账", "paths": "邻居路径"}
     parts = []
     for key in (
         "queries", "entity_refs", "view", "since_ref", "targets", "scope",
         "pattern", "kinds", "depth", "offset", "limit", "include_patch",
-        "max_chars_per_target",
+        "max_chars_per_target", "max_patch_chars",
     ):
         if key not in args:
             continue
