@@ -90,6 +90,8 @@ $env:PYTHONPATH = 'source'
 
 ### 单仓演示例题
 
+查文件依赖时，打开「交互图谱探查（0 费用）」→「文件 AST 与演化」，选 `src/itsdangerous/signer.py`。在「导入语句原文」核对它导入的 2 个模块和导入它的 6 个文件。在「PR 合并记录与文件变更原文」找到同一 PR 的合并提交和文件变更行。此操作使用本地冻结数据，适合离线演示。
+
 输入“PR #372 改动了哪些文件？”先查合并字段中的 `53efacdf`，再核对 `CHANGES.rst` 和 `pyproject.toml`。离线查询可展示文件路径。若要讲最低 Python 版本从 3.7 改到 3.8，请打开包内 `frozen/git-evidence.jsonl`，搜索该提交的 `first_parent_patch`，核对 `requires-python` 的减行与加行。Blinker 关闭审计需要另备双仓工作台。
 
 ## 录制回放
