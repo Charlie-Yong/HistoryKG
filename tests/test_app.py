@@ -1533,3 +1533,161 @@ def test_bug5_external_repo_refusal_uses_actual_repo_name(repo_name):
         warnings = "\n".join(w.value for w in page.warning)
         assert f"只覆盖 {repo_name}" in warnings
         assert "只覆盖 pallets/itsdangerous" not in warnings
+
+
+def test_explorer_real_passage_id_shape_without_evidence_id_and_unresolved_file():
+    from app.explorer import _cached_explore, _show_file_ast
+    from app.visuals import build_evidence_catalog, evidence_levels
+
+    # Real GraphToolbox._passage() records have `passage_id` (int) and NO `evidence_id`.
+    real_passages = [
+        {
+            "passage_id": 1,
+            "source_id": "SourceDocument:abc123",
+            "start": 10,
+            "end": 42,
+            "quote": "from .exc import BadSignature",
+            "kind": "code",
+            "url": "https://github.com/pallets/itsdangerous/blob/deadbeef/src/itsdangerous/signer.py",
+            "evidence_role": "Imports",
+            "from": "File:src/itsdangerous/signer.py",
+            "to": "File:src/itsdangerous/exc.py",
+        },
+        {
+            "passage_id": 2,
+            "source_id": "SourceDocument:def456",
+            "start": 0,
+            "end": 28,
+            "quote": "M\tsrc/itsdangerous/signer.py",
+            "kind": "git_output",
+            "url": "https://github.com/pallets/itsdangerous/commit/1234567890abcdef",
+            "evidence_role": "first_parent_name_status",
+            "pr": "PR#378",
+            "commit_sha": "1234567890abcdef",
+        },
+    ]
+    cat = build_evidence_catalog({"evidence": real_passages})
+    assert len(cat["catalog"]) == 2
+    assert 1 in cat["entity_to_evidence"]["File:src/itsdangerous/signer.py"]
+    assert 1 in cat["entity_to_evidence"]["File:src/itsdangerous/exc.py"]
+    assert 2 in cat["entity_to_evidence"]["PR#378"]
+    assert 2 in cat["entity_to_evidence"]["Commit:12345678"]
+    assert evidence_levels(cat["catalog"][0]) == ("AST静态",)
+    assert evidence_levels(cat["catalog"][1]) == ("Git实证",)
+
+    # Unresolved custom path (`status="unresolved"` without `"error"`) renders warning.
+    _cached_explore.clear()
+    script = (
+        "from unittest.mock import patch\n"
+        "from app.explorer import _show_file_ast\n"
+        "overview = {'repo': 'pallets/itsdangerous', 'sample_files': ['missing.py']}\n"
+        "payload = {'item': {'status': 'unresolved'}}\n"
+        "with patch('app.explorer._cached_explore', return_value=payload):\n"
+        "    _show_file_ast('ds-test', overview)\n"
+    )
+    page = AppTest.from_string(script).run()
+    assert not page.exception
+    assert any("未在冻结图谱中找到" in w.value for w in page.warning)
+    assert callable(_show_file_ast)
+
+
+def test_git_release_check_bare_sha_and_no_backticks_in_plain_labels_or_qbar():
+    from app.graph_canvas import normalize_subgraph
+    from app.visuals import (
+        ab_comparison_chart,
+        evidence_card_label,
+        pr_merge_timeline_chart,
+        release_timeline_chart,
+        source_ref_label,
+    )
+
+    git_rel = {
+        "source_kind": "git_output",
+        "url": "https://github.com/pallets/itsdangerous/releases",
+        "quote": (
+            "官方 PR #371 的合并提交：1e9550e9c30a1a9c346fed78815c4b23573ffb73\n"
+            "核对冻结的 6 个 GitHub 正式版，按 UTC 发布时间排序。最早正式版：2.2.0。"
+        ),
+    }
+    assert source_ref_label(git_rel) == "PR #371 正式版核验 (→ 2.2.0)"
+
+    git_excluded = {
+        "source_kind": "git_output",
+        "url": "https://github.com/pallets/itsdangerous/releases",
+        "quote": (
+            "官方 PR #378 的合并提交：2f69e841d2a979c616a55b226e444694f5d9c962\n"
+            "冻结正式版全部不包含该合并提交。"
+        ),
+    }
+    assert source_ref_label(git_excluded) == "PR #378 正式版核验 (未含)"
+
+    bare_sha = {
+        "url": "https://github.com/pallets/itsdangerous",
+        "quote": "ebed1edcfcda503f244ba2904a7b6f96e6495576",
+    }
+    assert source_ref_label(bare_sha) == "提交 ebed1edc"
+
+    # Plain-text card label must not inject literal markdown backticks into selectbox/title.
+    dunder_file = {
+        "source_kind": "code",
+        "url": "https://github.com/pallets/itsdangerous/blob/abc/src/itsdangerous/__init__.py",
+    }
+    assert evidence_card_label(dunder_file) == "src/itsdangerous/__init__.py · 冻结源码"
+
+    # Function node short label prefers `ref` (`::` or dotted suffix) over truncated raw `label`.
+    fn_sg = normalize_subgraph({
+        "nodes": [
+            {
+                "id": "fn1",
+                "ref": "Function:src/itsdangerous/signer.py::Signer.sign",
+                "type": "Function",
+                "label": "src/itsdangerous/signer.py sign src/itsdan",
+            },
+            {
+                "id": "fn2",
+                "ref": "Function:itsdangerous.signer._make_keys_list",
+                "type": "Function",
+                "label": "     src/itsdangerous/signer.py _make_keys",
+            },
+            {
+                "id": "fn3",
+                "ref": "Function:itsdangerous.signer.Signer.unsign",
+                "type": "Function",
+                "label": "     src/itsdangerous/signer.py unsign",
+            },
+        ],
+        "edges": [],
+    })
+    shorts = {n["key"]: n["short"] for n in fn_sg["nodes"]}
+    assert shorts["Function:src/itsdangerous/signer.py::Signer.sign"] == "Signer.sign"
+    assert shorts["Function:itsdangerous.signer._make_keys_list"] == "_make_keys_list"
+    assert shorts["Function:itsdangerous.signer.Signer.unsign"] == "Signer.unsign"
+
+    # Timeline & A/B Altair specs use clean data-space encodings (no pixel value in y/y2).
+    rel_spec = release_timeline_chart([
+        {"kind": "release", "tag_name": "2.2.0", "published_at": "2024-04-16T00:00:00Z",
+         "prerelease": False},
+    ]).to_dict()
+    assert all("value" not in layer["encoding"].get("y2", {}) for layer in rel_spec["layer"])
+
+    pr_spec = pr_merge_timeline_chart([
+        {"ref": "PR#372", "title": "Drop 3.7", "merged_at": "2024-04-01T00:00:00Z"},
+    ]).to_dict()
+    assert all("value" not in layer["encoding"].get("y", {}) for layer in pr_spec["layer"])
+
+    ab_spec = ab_comparison_chart(agent_result(), result()).to_dict()
+    assert ab_spec["facet"]["column"]["sort"][0] == "耗时 (秒)"
+
+    # Question banner must not leak literal markdown backticks around `__version__`.
+    resp = result()
+    resp["query"]["question"] = "为什么弃用 __version__？"
+    with patch("app.backend.get", return_value=JOB), \
+         patch("app.backend.ask", return_value=resp):
+        page = observed(JOB).run()
+        page.text_input[1].set_value("为什么弃用 __version__？")
+        next(b for b in page.button if b.label == "查询").click().run()
+        assert not page.exception
+        qbar = next(m.value for m in page.markdown if '<div class="hk-qtext">' in m.value)
+        assert "为什么弃用 __version__？" in qbar
+        assert "`__version__`" not in qbar
+

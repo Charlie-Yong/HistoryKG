@@ -61,8 +61,19 @@ def _short_canvas_label(node_type: str, ref: str, raw_label: str) -> str:
             short = parts[-1] if parts else path
         return short[:26] + ("…" if len(short) > 26 else "")
     if node_type == "Function":
-        name = text or (ref.split(":", 1)[1] if ":" in ref else ref)
-        name = name.split("::")[-1]
+        ref_body = ref.split(":", 1)[1] if ":" in ref else ref
+        if "::" in ref_body:
+            name = ref_body.split("::")[-1]
+        elif "." in ref_body and "/" not in ref_body:
+            parts = [p for p in ref_body.split(".") if p]
+            if len(parts) >= 2 and parts[-2][0:1].isupper():
+                name = f"{parts[-2]}.{parts[-1]}"
+            else:
+                name = parts[-1] if parts else ref_body
+        elif "::" in text:
+            name = text.split("::")[-1]
+        else:
+            name = text or ref_body
         return name[:24] + ("…" if len(name) > 24 else "")
     if node_type in {"PullRequest", "Issue"}:
         short = ref if ref.startswith(("PR#", "Issue#")) else text
@@ -702,8 +713,17 @@ function mountGraphCockpit(root, data, emitSelection) {
   const activeTiers = new Set(Object.keys(data.tier_counts || {}));
   let selectedKey = data.selected_ref || null;
   let selectedEdgeIdx = null;
+  if (data.selected_edge_key) {
+    const found = edges.find(
+      e => `${e.from}|${e.type}|${e.to}` === data.selected_edge_key
+    );
+    if (found) {
+      selectedEdgeIdx = found.idx;
+      selectedKey = null;
+    }
+  }
   let hoveredKey = null;
-  let showAllEdgeLabels = edges.length <= 8;
+  let showAllEdgeLabels = edges.length <= 12;
   let currentLayout = data.default_layout || "force";
   let isFallbackFullscreen = false;
 
@@ -729,11 +749,18 @@ function mountGraphCockpit(root, data, emitSelection) {
     };
   }
 
-  // Node pill dimensions (larger in projector mode).
+  // Node pill dimensions (CJK-aware width so Chinese/Unicode labels never overflow cards).
   const fontScale = projector ? 1.15 : 1.0;
+  function visualUnits(str) {
+    let units = 0;
+    for (const ch of String(str || "")) {
+      units += ch.charCodeAt(0) > 127 ? 1.65 : 0.98;
+    }
+    return units;
+  }
   nodes.forEach(n => {
-    const textLen = (n.short || n.ref).length;
-    n.w = Math.min(220, Math.max(92, (48 + textLen * 7.4) * fontScale));
+    const units = visualUnits(n.short || n.ref);
+    n.w = Math.min(256, Math.max(96, Math.round((44 + units * 7.2) * fontScale)));
     n.h = Math.round(32 * fontScale);
   });
 
@@ -854,9 +881,15 @@ function mountGraphCockpit(root, data, emitSelection) {
       const testImporters = importers.filter(n => isTestFile(n)).sort(byTitle);
       imports.sort(byTitle);
 
-      const leftX = -320;
+      const maxLeftW = Math.max(200, ...importers.map(n => n.w));
+      const maxRightW = Math.max(200, ...imports.map(n => n.w));
+      const midBoxW = Math.max(Math.round(216 * fontScale), center.w + 26);
+      const leftBoxW = Math.max(Math.round(220 * fontScale), maxLeftW + 26);
+      const rightBoxW = Math.max(Math.round(220 * fontScale), maxRightW + 26);
+      const colGap = Math.round(92 * fontScale);
       const midX = 0;
-      const rightX = 320;
+      const leftX = -(midBoxW / 2 + colGap + leftBoxW / 2);
+      const rightX = midBoxW / 2 + colGap + rightBoxW / 2;
       const rowStep = Math.round(48 * fontScale);
 
       // Build left column with source/test separation.
@@ -871,7 +904,7 @@ function mountGraphCockpit(root, data, emitSelection) {
         const endY = startY + (srcImporters.length - 1) * rowStep;
         leftBoxes.push({
           label: `导入方 · 源码模块 (${srcImporters.length})`,
-          x: leftX, y0: startY, y1: endY, color: "#175CD3", fill: "#EFF6FF",
+          x: leftX, y0: startY, y1: endY, w: leftBoxW, color: "#175CD3", fill: "#EFF6FF",
         });
         cursorY = endY + rowStep + 26;
       }
@@ -884,7 +917,7 @@ function mountGraphCockpit(root, data, emitSelection) {
         const endY = startY + (testImporters.length - 1) * rowStep;
         leftBoxes.push({
           label: `导入方 · 测试模块 (${testImporters.length})`,
-          x: leftX, y0: startY, y1: endY, color: "#475569", fill: "#F1F5F9",
+          x: leftX, y0: startY, y1: endY, w: leftBoxW, color: "#475569", fill: "#F1F5F9",
         });
         cursorY = endY + rowStep;
       }
@@ -896,7 +929,7 @@ function mountGraphCockpit(root, data, emitSelection) {
       center.x = midX;
       center.y = 0;
       backdropMeta.push({
-        label: "焦点文件", x: midX, y0: -18, y1: 18, color: "#0F172A", fill: "#F8FAFC",
+        label: "焦点文件", x: midX, y0: -18, y1: 18, w: midBoxW, color: "#0F172A", fill: "#F8FAFC",
       });
 
       if (imports.length) {
@@ -910,36 +943,123 @@ function mountGraphCockpit(root, data, emitSelection) {
           x: rightX,
           y0: -rHeight / 2,
           y1: rHeight / 2,
+          w: rightBoxW,
           color: "#6941C6",
           fill: "#F5F3FF",
         });
       }
 
-      // Remaining non-import nodes (PRs, Commits, Functions, Decisions) in clean lower band.
+      // Remaining non-import nodes structured cleanly to avoid spaghetti crossings:
+      // 1) AST-defined Functions in a neat pill strip below focus file.
+      // 2) Evolution PR -> Commit pairs aligned horizontally in balanced side-by-side columns.
       const others = nodes.filter(n => !placed.has(n.key));
       if (others.length) {
-        const astMaxY = Math.max(
-          40,
+        let bandTop = Math.max(
+          52,
           ...nodes.filter(n => placed.has(n.key)).map(n => n.y + n.h / 2)
-        );
-        const cols = Math.min(4, Math.max(2, Math.ceil(Math.sqrt(others.length * 1.6))));
-        const bandTop = astMaxY + 88;
-        others.sort((a, b) => a.type.localeCompare(b.type) || b.degree - a.degree);
-        others.forEach((n, idx) => {
-          const col = idx % cols;
-          const row = Math.floor(idx / cols);
-          n.x = (col - (cols - 1) / 2) * 230;
-          n.y = bandTop + row * rowStep;
-        });
-        backdropMeta.push({
-          label: `关联演化与静态定义 (${others.length})`,
-          x: 0,
-          y0: bandTop,
-          y1: bandTop + Math.floor((others.length - 1) / cols) * rowStep,
-          w: Math.max(460, cols * 230 + 20),
-          color: "#087A6B",
-          fill: "#F0FDF9",
-        });
+        ) + 74;
+
+        const fnNodes = others.filter(n => n.type === "Function")
+          .sort((a, b) => a.short.localeCompare(b.short));
+        if (fnNodes.length) {
+          const fnCols = Math.min(4, fnNodes.length);
+          const maxFnW = Math.max(...fnNodes.map(n => n.w), 140);
+          const fnStepX = Math.max(Math.round(215 * fontScale), maxFnW + 26);
+          fnNodes.forEach((n, idx) => {
+            const col = idx % fnCols;
+            const row = Math.floor(idx / fnCols);
+            n.x = (col - (fnCols - 1) / 2) * fnStepX;
+            n.y = bandTop + row * rowStep;
+            placed.add(n.key);
+          });
+          const fnRows = Math.ceil(fnNodes.length / fnCols);
+          const fnEndY = bandTop + (fnRows - 1) * rowStep;
+          backdropMeta.push({
+            label: `AST 静态定义函数 (${fnNodes.length})`,
+            x: 0,
+            y0: bandTop,
+            y1: fnEndY,
+            w: Math.max(340, fnCols * fnStepX + 40),
+            color: "#57753B",
+            fill: "#F4F9F0",
+          });
+          bandTop = fnEndY + rowStep + 48;
+        }
+
+        const rem = nodes.filter(n => !placed.has(n.key));
+        if (rem.length) {
+          // Pair each PullRequest with its connected Commit(s) so PR -> Commit arrows stay short.
+          const prToCommit = new Map();
+          const usedCommits = new Set();
+          edges.forEach(e => {
+            const a = byKey[e.from], b = byKey[e.to];
+            if (!a || !b || placed.has(a.key) || placed.has(b.key)) return;
+            if (a.type === "PullRequest" && b.type === "Commit" && !prToCommit.has(a.key)) {
+              prToCommit.set(a.key, b);
+              usedCommits.add(b.key);
+            }
+          });
+          const prNodes = rem.filter(n => n.type === "PullRequest")
+            .sort((a, b) => b.short.localeCompare(a.short));
+          const pairedRows = [];
+          prNodes.forEach(pr => {
+            const cm = prToCommit.get(pr.key);
+            if (cm) {
+              pairedRows.push([pr, cm]);
+              placed.add(pr.key);
+              placed.add(cm.key);
+            }
+          });
+          const leftovers = rem.filter(n => !placed.has(n.key))
+            .sort((a, b) => a.type.localeCompare(b.type) || b.degree - a.degree);
+
+          const startBandY = bandTop;
+          let maxBandY = bandTop;
+          let maxBandX = 360;
+
+          if (pairedRows.length) {
+            const pairCols = pairedRows.length >= 4 ? 2 : 1;
+            const pairGapX = Math.round(165 * fontScale);
+            const blockStepX = Math.round(420 * fontScale);
+            pairedRows.forEach(([pr, cm], idx) => {
+              const bCol = idx % pairCols;
+              const bRow = Math.floor(idx / pairCols);
+              const bx = (bCol - (pairCols - 1) / 2) * blockStepX;
+              const by = bandTop + bRow * rowStep;
+              pr.x = bx - pairGapX / 2;
+              pr.y = by;
+              cm.x = bx + pairGapX / 2;
+              cm.y = by;
+              maxBandY = Math.max(maxBandY, by);
+              maxBandX = Math.max(maxBandX, Math.abs(cm.x) + cm.w / 2 + 24);
+            });
+            bandTop = maxBandY + rowStep + 14;
+          }
+
+          if (leftovers.length) {
+            const lCols = Math.min(3, leftovers.length);
+            const maxLW = Math.max(...leftovers.map(n => n.w), 160);
+            const lStepX = Math.max(Math.round(255 * fontScale), maxLW + 24);
+            leftovers.forEach((n, idx) => {
+              const col = idx % lCols;
+              const row = Math.floor(idx / lCols);
+              n.x = (col - (lCols - 1) / 2) * lStepX;
+              n.y = bandTop + row * rowStep;
+              maxBandY = Math.max(maxBandY, n.y);
+              maxBandX = Math.max(maxBandX, Math.abs(n.x) + n.w / 2 + 24);
+            });
+          }
+
+          backdropMeta.push({
+            label: `关联演化记录 (${rem.length})`,
+            x: 0,
+            y0: startBandY,
+            y1: maxBandY,
+            w: Math.max(460, maxBandX * 2),
+            color: "#087A6B",
+            fill: "#F0FDF9",
+          });
+        }
       }
       return;
     }
@@ -963,29 +1083,53 @@ function mountGraphCockpit(root, data, emitSelection) {
         buckets.get(idx).items.push(n);
       });
       const orderedCols = [...buckets.values()].sort((a, b) => a.idx - b.idx);
-      const colSpacing = Math.round(252 * fontScale);
-      const rowSpacing = Math.round(50 * fontScale);
-      orderedCols.forEach((col, ci) => {
+      const rowSpacing = Math.round(48 * fontScale);
+      const laneGap = Math.round(86 * fontScale);
+
+      // Wrap dense lanes (> 8 items) into balanced multi-sub-column grids so large hubs
+      // never collapse into an unreadable tall sliver.
+      const laneSpecs = orderedCols.map(col => {
         col.items.sort((a, b) => {
           const aFocus = a.key === focusRef ? 1 : 0;
           const bFocus = b.key === focusRef ? 1 : 0;
           if (aFocus !== bFocus) return bFocus - aFocus;
           return (b.degree - a.degree) || a.short.localeCompare(b.short);
         });
-        const x = (ci - (orderedCols.length - 1) / 2) * colSpacing;
-        const totalH = (col.items.length - 1) * rowSpacing;
-        col.items.forEach((n, ri) => {
-          n.x = x;
-          n.y = ri * rowSpacing - totalH / 2;
+        const count = col.items.length;
+        const maxPerCol = count <= 8
+          ? count
+          : Math.max(6, Math.min(9, Math.ceil(Math.sqrt(count * 1.35))));
+        const subCols = Math.max(1, Math.ceil(count / maxPerCol));
+        const maxNodeW = Math.max(...col.items.map(n => n.w), 130);
+        const subStepX = Math.round(maxNodeW + 24);
+        const boxW = Math.max(Math.round(210 * fontScale), subCols * subStepX + 24);
+        const rowsInLane = Math.ceil(count / subCols);
+        return { col, subCols, maxPerCol, subStepX, boxW, rowsInLane };
+      });
+
+      const totalW = laneSpecs.reduce((s, sp) => s + sp.boxW, 0) +
+        Math.max(0, laneSpecs.length - 1) * laneGap;
+      let cursorX = -totalW / 2;
+
+      laneSpecs.forEach((sp, ci) => {
+        const centerX = cursorX + sp.boxW / 2;
+        const totalH = (sp.rowsInLane - 1) * rowSpacing;
+        sp.col.items.forEach((n, idx) => {
+          const sc = Math.floor(idx / sp.rowsInLane);
+          const sr = idx % sp.rowsInLane;
+          n.x = centerX + (sc - (sp.subCols - 1) / 2) * sp.subStepX;
+          n.y = sr * rowSpacing - totalH / 2;
         });
         backdropMeta.push({
-          label: `${col.title} (${col.items.length})`,
-          x,
+          label: `${sp.col.title} (${sp.col.items.length})`,
+          x: centerX,
           y0: -totalH / 2,
           y1: totalH / 2,
+          w: sp.boxW,
           color: "#334155",
           fill: ci % 2 === 0 ? "#F8FAFC" : "#F1F5F9",
         });
+        cursorX += sp.boxW + laneGap;
       });
       return;
     }
@@ -1120,13 +1264,17 @@ function mountGraphCockpit(root, data, emitSelection) {
     defs.appendChild(marker);
   });
 
-  // Pan/zoom transform state.
+  // Pan/zoom transform state (persisted across Streamlit selection reruns for same graph/layout).
   let tx = 0, ty = 0, scale = 1;
+  const viewKey = () => `${nodes.map(n => n.key).join(",")}|${currentLayout}|${baseHeight}`;
   function applyTransform() {
     viewport.setAttribute(
       "transform",
       `translate(${tx.toFixed(1)},${ty.toFixed(1)}) scale(${scale.toFixed(3)})`
     );
+    try {
+      root.__kgViewState = { key: viewKey(), tx, ty, scale };
+    } catch (_err) {}
   }
 
   function showTip(ev, head, sub) {
@@ -1151,26 +1299,54 @@ function mountGraphCockpit(root, data, emitSelection) {
   let edgeEls = [];
   let nodeEls = [];
 
+  function borderPoint(node, ux, uy, extraPad) {
+    const hw = node.w / 2 + extraPad;
+    const hh = node.h / 2 + extraPad;
+    const tx = Math.abs(ux) > 1e-4 ? hw / Math.abs(ux) : Infinity;
+    const ty = Math.abs(uy) > 1e-4 ? hh / Math.abs(uy) : Infinity;
+    const t = Math.min(tx, ty);
+    return { x: node.x + ux * t, y: node.y + uy * t };
+  }
+
   function edgeGeometry(a, b, e) {
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const dist = Math.sqrt(dx * dx + dy * dy) || 1;
     const ux = dx / dist, uy = dy / dist;
-    const padA = Math.min(a.w / 2 + 4, (a.w / 2) / Math.max(0.35, Math.abs(ux)));
-    const padB = Math.min(b.w / 2 + 8, (b.w / 2 + 4) / Math.max(0.35, Math.abs(ux)));
-    const sx = a.x + ux * Math.min(padA, dist * 0.38);
-    const sy = a.y + uy * Math.min(a.h / 2 + 4, dist * 0.38);
-    const ex = b.x - ux * Math.min(padB, dist * 0.42);
-    const ey = b.y - uy * Math.min(b.h / 2 + 7, dist * 0.42);
     const total = e.curve_total || 1;
     const slot = e.curve_slot || 0;
+
+    // Smooth horizontal cubic Bezier flow for single cross-column edges in ast_flow / swimlane.
+    const isFlowLayout = currentLayout === "ast_flow" || currentLayout === "swimlane";
+    if (isFlowLayout && total === 1 && Math.abs(dx) > (a.w + b.w) / 2 + 16) {
+      const signX = dx >= 0 ? 1 : -1;
+      const sx = a.x + signX * (a.w / 2 + 2);
+      const sy = a.y;
+      const ex = b.x - signX * (b.w / 2 + 5);
+      const ey = b.y;
+      const cOff = Math.max(36, Math.abs(ex - sx) * 0.44);
+      const c1x = sx + signX * cOff;
+      const c2x = ex - signX * cOff;
+      const lx = 0.125 * sx + 0.375 * c1x + 0.375 * c2x + 0.125 * ex;
+      const ly = 0.5 * (sy + ey);
+      const d = `M${sx.toFixed(1)},${sy.toFixed(1)} `
+        + `C${c1x.toFixed(1)},${sy.toFixed(1)} ${c2x.toFixed(1)},${ey.toFixed(1)} `
+        + `${ex.toFixed(1)},${ey.toFixed(1)}`;
+      return { d, lx, ly };
+    }
+
+    // Exact ray-AABB border intersection guarantees arrowheads never hide behind cards.
+    const pStart = borderPoint(a, ux, uy, 2);
+    const pEnd = borderPoint(b, -ux, -uy, 5);
+    const sx = pStart.x, sy = pStart.y;
+    const ex = pEnd.x, ey = pEnd.y;
     let bend = 0;
     if (total > 1) {
       const offset = slot - (total - 1) / 2;
       const sign = e.from < e.to ? 1 : -1;
       bend = offset * 52 * sign;
     } else if (currentLayout === "swimlane" && Math.abs(a.x - b.x) < 10) {
-      bend = 36;
+      bend = 38;
     }
     const mx = (sx + ex) / 2 - uy * bend;
     const my = (sy + ey) / 2 + ux * bend;
@@ -1303,14 +1479,19 @@ function mountGraphCockpit(root, data, emitSelection) {
       rect.addEventListener("click", () => {
         selectedKey = null;
         selectedEdgeIdx = selectedEdgeIdx === primary.idx ? null : primary.idx;
-        emit({
-          kind: "edge",
-          ref: primary.from,
-          edge_from: primary.from,
-          edge_to: primary.to,
-          edge_type: primary.type,
-          evidence_numbers: evNumsForEdge(primary),
-        });
+        if (selectedEdgeIdx === null) {
+          emit({ kind: "clear", ref: null, evidence_numbers: [] });
+        } else {
+          emit({
+            kind: "edge",
+            ref: primary.from,
+            edge_key: `${primary.from}|${primary.type}|${primary.to}`,
+            edge_from: primary.from,
+            edge_to: primary.to,
+            edge_type: primary.type,
+            evidence_numbers: evNumsForEdge(primary),
+          });
+        }
         rebuildScene();
         renderFooter();
       });
@@ -1410,11 +1591,14 @@ function mountGraphCockpit(root, data, emitSelection) {
           emit({
             kind: "edge",
             ref: e.from,
+            edge_key: `${e.from}|${e.type}|${e.to}`,
             edge_from: e.from,
             edge_to: e.to,
             edge_type: e.type,
             evidence_numbers: evNumsForEdge(e),
           });
+        } else {
+          emit({ kind: "clear", ref: null, evidence_numbers: [] });
         }
         redrawGraph();
         renderFooter();
@@ -1584,13 +1768,21 @@ function mountGraphCockpit(root, data, emitSelection) {
     applyTransform();
   }
 
-  function rebuildScene() {
+  function rebuildScene(preserveView = false) {
     if (currentLayout === "matrix") {
       renderMatrix();
     } else {
       computeLayout(currentLayout);
       buildGraphElements();
-      fitView();
+      const saved = preserveView && root.__kgViewState;
+      if (saved && saved.key === viewKey()) {
+        tx = saved.tx;
+        ty = saved.ty;
+        scale = saved.scale;
+        applyTransform();
+      } else {
+        fitView();
+      }
       redrawGraph();
     }
   }
@@ -1769,10 +1961,17 @@ function mountGraphCockpit(root, data, emitSelection) {
   fsBtn.textContent = "放大";
   fsBtn.title = "全屏放大展示（Esc 退出）";
 
+  const fsRoot = root.getRootNode ? root.getRootNode() : document;
+  function isNativeFs() {
+    return (
+      document.fullscreenElement === shell ||
+      (fsRoot && fsRoot.fullscreenElement === shell) ||
+      (root.host && document.fullscreenElement === root.host)
+    );
+  }
+
   function syncFsLabel() {
-    const nativeFs = document.fullscreenElement === shell ||
-      (root.fullscreenElement && root.fullscreenElement === shell);
-    const active = Boolean(nativeFs || isFallbackFullscreen);
+    const active = Boolean(isNativeFs() || isFallbackFullscreen);
     fsBtn.textContent = active ? "还原 (Esc)" : "放大";
     fsBtn.classList.toggle("active", active);
     setTimeout(() => fitView(), 60);
@@ -1787,9 +1986,7 @@ function mountGraphCockpit(root, data, emitSelection) {
   }
 
   fsBtn.addEventListener("click", () => {
-    const nativeFs = document.fullscreenElement === shell ||
-      (root.fullscreenElement && root.fullscreenElement === shell);
-    if (nativeFs && document.exitFullscreen) {
+    if (isNativeFs() && document.exitFullscreen) {
       document.exitFullscreen().catch(() => {});
       return;
     }
@@ -1798,7 +1995,7 @@ function mountGraphCockpit(root, data, emitSelection) {
       return;
     }
     if (shell.requestFullscreen) {
-      shell.requestFullscreen().catch(() => {
+      shell.requestFullscreen().then(() => syncFsLabel()).catch(() => {
         isFallbackFullscreen = true;
         shell.classList.add("is-fullscreen");
         syncFsLabel();
@@ -1833,12 +2030,18 @@ function mountGraphCockpit(root, data, emitSelection) {
     tiersEl.appendChild(btn);
   });
 
-  // Canvas pan & wheel zoom.
+  // Canvas pan & wheel zoom (supported in all layouts including adjacency matrix).
   let panning = false, panX = 0, panY = 0, panMoved = false;
   const onStageDown = ev => {
-    if (currentLayout === "matrix") return;
     const tgt = ev.target;
-    if (tgt.closest && (tgt.closest(".kg-node") || tgt.closest(".kg-edge"))) return;
+    if (currentLayout === "matrix") {
+      if (tgt.tagName && ["rect", "text"].includes(tgt.tagName.toLowerCase()) &&
+          tgt.getAttribute("cursor") === "pointer") {
+        return;
+      }
+    } else if (tgt.closest && (tgt.closest(".kg-node") || tgt.closest(".kg-edge"))) {
+      return;
+    }
     panning = true;
     panMoved = false;
     panX = ev.clientX;
@@ -1858,14 +2061,14 @@ function mountGraphCockpit(root, data, emitSelection) {
       selectedKey = null;
       selectedEdgeIdx = null;
       emit({ kind: "clear", ref: null, evidence_numbers: [] });
-      redrawGraph();
+      if (currentLayout === "matrix") renderMatrix();
+      else redrawGraph();
       renderFooter();
     }
     panning = false;
     stage.classList.remove("panning");
   };
   const onWheel = ev => {
-    if (currentLayout === "matrix") return;
     ev.preventDefault();
     const factor = ev.deltaY < 0 ? 1.12 : 0.89;
     const rect = stage.getBoundingClientRect();
@@ -1888,13 +2091,24 @@ function mountGraphCockpit(root, data, emitSelection) {
   window.addEventListener("pointerup", onWinUp);
   document.addEventListener("keydown", onKeyDown);
   document.addEventListener("fullscreenchange", onFsChange);
+  if (fsRoot && fsRoot !== document && fsRoot.addEventListener) {
+    fsRoot.addEventListener("fullscreenchange", onFsChange);
+  }
 
-  rebuildScene();
+  rebuildScene(true);
   renderFooter();
 
+  // Only auto-refit when container WIDTH changes (not when footer height shifts on click).
+  let lastStageW = stageSize().w;
   let ro = null;
   if (typeof ResizeObserver !== "undefined") {
-    ro = new ResizeObserver(() => fitView());
+    ro = new ResizeObserver(() => {
+      const curW = stageSize().w;
+      if (Math.abs(curW - lastStageW) > 16) {
+        lastStageW = curW;
+        fitView();
+      }
+    });
     ro.observe(stage);
   }
 
@@ -1906,6 +2120,9 @@ function mountGraphCockpit(root, data, emitSelection) {
     window.removeEventListener("pointerup", onWinUp);
     document.removeEventListener("keydown", onKeyDown);
     document.removeEventListener("fullscreenchange", onFsChange);
+    if (fsRoot && fsRoot !== document && fsRoot.removeEventListener) {
+      fsRoot.removeEventListener("fullscreenchange", onFsChange);
+    }
   };
 }
 """
@@ -1941,6 +2158,7 @@ def build_graph_payload(
     height: int = 540,
     focus_ref: str | None = None,
     selected_ref: str | None = None,
+    selected_edge_key: str | None = None,
     entity_evidence_map: dict[str, list[int]] | None = None,
     evidence_index: dict[str, int] | None = None,
     default_layout: str | None = None,
@@ -1964,6 +2182,7 @@ def build_graph_payload(
         "tier_colors": {k: {"bg": v[0], "fg": v[1]} for k, v in EVIDENCE_COLORS.items()},
         "focus_ref": _clean_text(focus_ref) if focus_ref else "",
         "selected_ref": _clean_text(selected_ref) if selected_ref else "",
+        "selected_edge_key": _clean_text(selected_edge_key) if selected_edge_key else "",
         "entity_evidence_map": entity_evidence_map or {},
         "default_layout": resolved_layout,
         "projector_mode": bool(projector_mode),
@@ -1978,10 +2197,12 @@ def render_graph_cockpit(
     height: int = 540,
     focus_ref: str | None = None,
     selected_ref: str | None = None,
+    selected_edge_key: str | None = None,
     entity_evidence_map: dict[str, list[int]] | None = None,
     evidence_index: dict[str, int] | None = None,
     default_layout: str | None = None,
     projector_mode: bool = False,
+    on_selection_change=None,
 ):
     """Mount bidirectional `st.components.v2` interactive graph cockpit."""
     payload = build_graph_payload(
@@ -1990,6 +2211,7 @@ def render_graph_cockpit(
         height=height,
         focus_ref=focus_ref,
         selected_ref=selected_ref,
+        selected_edge_key=selected_edge_key,
         entity_evidence_map=entity_evidence_map,
         evidence_index=evidence_index,
         default_layout=default_layout,
@@ -2000,7 +2222,7 @@ def render_graph_cockpit(
         key=key,
         width="stretch",
         height=height + 6,
-        on_selection_change=lambda: None,
+        on_selection_change=on_selection_change or (lambda: None),
     )
 
 

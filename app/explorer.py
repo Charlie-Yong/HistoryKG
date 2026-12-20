@@ -82,10 +82,7 @@ def _status_pill_html(status: str | None) -> str:
     )
 
 
-def _handle_graph_selection(res, state_prefix: str, total_passages: int):
-    if res is None:
-        return
-    sel = getattr(res, "selection", None)
+def _apply_explorer_selection(sel, state_prefix: str, total_passages: int):
     if not isinstance(sel, dict):
         return
     ts_key = f"{state_prefix}last-sel-ts"
@@ -98,16 +95,22 @@ def _handle_graph_selection(res, state_prefix: str, total_passages: int):
         st.session_state[f"{state_prefix}layout"] = sel["layout"]
     kind = sel.get("kind")
     focus_key = f"{state_prefix}graph-focus"
+    edge_key = f"{state_prefix}graph-edge"
     active_key = f"{state_prefix}active-ev"
     if kind == "clear" or not sel.get("ref"):
         st.session_state.pop(focus_key, None)
+        st.session_state.pop(edge_key, None)
         return
     nums = [n for n in (sel.get("evidence_numbers") or ()) if 1 <= n <= total_passages]
-    label = (
-        f"{sel.get('edge_from')} → {sel.get('edge_type')} → {sel.get('edge_to')}"
-        if kind == "edge"
-        else str(sel.get("ref"))
-    )
+    if kind == "edge":
+        label = f"{sel.get('edge_from')} → {sel.get('edge_type')} → {sel.get('edge_to')}"
+        ek = sel.get("edge_key") or (
+            f"{sel.get('edge_from')}|{sel.get('edge_type')}|{sel.get('edge_to')}"
+        )
+        st.session_state[edge_key] = ek
+    else:
+        label = str(sel.get("ref"))
+        st.session_state.pop(edge_key, None)
     st.session_state[focus_key] = {
         "ref": sel.get("ref"),
         "label": label,
@@ -115,6 +118,24 @@ def _handle_graph_selection(res, state_prefix: str, total_passages: int):
     }
     if nums:
         st.session_state[active_key] = nums[0]
+
+
+def _handle_graph_selection(res, state_prefix: str, total_passages: int):
+    if res is None:
+        return
+    _apply_explorer_selection(getattr(res, "selection", None), state_prefix, total_passages)
+
+
+def _make_explorer_graph_callback(comp_key: str, state_prefix: str, total_passages: int):
+    def _cb():
+        state = st.session_state.get(comp_key)
+        sel = (
+            state.get("selection")
+            if isinstance(state, dict)
+            else getattr(state, "selection", None)
+        )
+        _apply_explorer_selection(sel, state_prefix, total_passages)
+    return _cb
 
 
 def _render_graph_and_drawer(
@@ -145,23 +166,33 @@ def _render_graph_and_drawer(
         return
 
     saved_focus = st.session_state.get(f"{state_prefix}graph-focus")
-    selected_ref = saved_focus.get("ref") if isinstance(saved_focus, dict) else None
+    saved_edge = st.session_state.get(f"{state_prefix}graph-edge")
+    selected_ref = (
+        saved_focus.get("ref")
+        if isinstance(saved_focus, dict) and not saved_edge
+        else None
+    )
     saved_layout = st.session_state.get(f"{state_prefix}layout") or default_layout
+    graph_key = f"{state_prefix}graph"
 
     if has_graph and has_passages:
         g_col, d_col = st.columns([6.5, 3.5], gap="medium")
         with g_col:
             res = render_graph_cockpit(
                 sg,
-                key=f"{state_prefix}graph",
+                key=graph_key,
                 title=title,
                 height=height,
                 focus_ref=focus_ref or item.get("entity"),
                 selected_ref=selected_ref,
+                selected_edge_key=saved_edge,
                 entity_evidence_map=catalog_info["entity_to_evidence"],
                 evidence_index=catalog_info["evidence_index"],
                 default_layout=saved_layout,
                 projector_mode=projector_mode,
+                on_selection_change=_make_explorer_graph_callback(
+                    graph_key, state_prefix, len(catalog),
+                ),
             )
             _handle_graph_selection(res, state_prefix, len(catalog))
         with d_col:
@@ -171,19 +202,22 @@ def _render_graph_and_drawer(
                 state_prefix=state_prefix,
                 heading=drawer_heading,
                 focus_context=st.session_state.get(f"{state_prefix}graph-focus"),
+                projector_mode=projector_mode,
             )
     elif has_graph:
         render_graph_cockpit(
             sg,
-            key=f"{state_prefix}graph",
+            key=graph_key,
             title=title,
             height=height,
             focus_ref=focus_ref or item.get("entity"),
             selected_ref=selected_ref,
+            selected_edge_key=saved_edge,
             entity_evidence_map=catalog_info["entity_to_evidence"],
             evidence_index=catalog_info["evidence_index"],
             default_layout=saved_layout,
             projector_mode=projector_mode,
+            on_selection_change=_make_explorer_graph_callback(graph_key, state_prefix, 0),
         )
     else:
         render_evidence_drawer(
@@ -192,6 +226,7 @@ def _render_graph_and_drawer(
             state_prefix=state_prefix,
             heading=drawer_heading,
             wide_mode=True,
+            projector_mode=projector_mode,
         )
 
 
@@ -207,7 +242,7 @@ def _show_overview(dataset_id: str, overview: dict):
     c2.metric("有向关系总数", f"{sum(relation_counts.values()):,}")
     c3.metric("正式发布版本", f"{len(releases)} 个")
     c4.metric("LLM 抽取决策", f"{sum(dec_counts.values())} 条")
-    c5.metric("模型调用开销", "0 次", "本机直连 Neo4j", delta_color="off")
+    c5.metric("模型调用开销", "0 次", "本机直连 Neo4j", delta_color="off", delta_arrow="off")
 
     left, right = st.columns(2, gap="medium")
     with left, st.container(border=True):
@@ -507,8 +542,11 @@ def _show_file_ast(dataset_id: str, overview: dict, *, projector_mode: bool = Fa
     offset = int(st.session_state.get(offset_key, 0))
     data = _cached_explore(dataset_id, entity_ref=f"File:{target_path}", offset=offset)
     item = data["item"]
-    if item.get("error"):
-        st.warning(f"未在冻结图谱中找到 `{target_path}`：{item['error']}")
+    if item.get("error") or item.get("status") in {"unresolved", "ambiguous"}:
+        reason = item.get("error") or (
+            "冻结图谱中未找到该路径" if item.get("status") == "unresolved" else "路径存在多个候选"
+        )
+        st.warning(f"未在冻结图谱中找到 `{target_path}`：{reason}")
         return
 
     imports = item.get("imports_files") or []
@@ -631,10 +669,15 @@ def _show_file_ast(dataset_id: str, overview: dict, *, projector_mode: bool = Fa
         if decs:
             with st.expander(f"相关设计决策（{len(decs)} 条）", expanded=False):
                 for dec in decs:
-                    linked = f"（`{dec['linked_ref']}`）" if dec.get("linked_ref") else ""
+                    linked = (
+                        f" · <code>{escape(str(dec['linked_ref']))}</code>"
+                        if dec.get("linked_ref")
+                        else ""
+                    )
                     st.markdown(
-                        f"- **[{dec.get('status')}]**{linked} "
-                        f"{format_claim_markdown(dec.get('statement'))}"
+                        f"{_status_pill_html(dec.get('status'))} "
+                        f"{escape(str(dec.get('statement') or ''))}{linked}",
+                        unsafe_allow_html=True,
                     )
 
 
@@ -665,24 +708,40 @@ def _show_developers_and_decisions(
             d2.metric("关联设计决策", f"{len(decs)} 条")
             d3.metric("可核验原文", f"{len(passages)} 段")
 
+            dev_prefix = f"{dataset_id}-dev-{login}-{offset}-"
+            catalog_info = build_evidence_catalog({"evidence": passages})
+            cat_items = catalog_info["catalog"]
             sg = normalize_subgraph({
                 "nodes": item.get("graph_nodes") or [],
                 "edges": item.get("graph_edges") or [],
             })
             if sg["nodes"] or sg["edges"]:
-                catalog_info = build_evidence_catalog({"evidence": passages})
+                saved_focus = st.session_state.get(f"{dev_prefix}graph-focus")
+                saved_edge = st.session_state.get(f"{dev_prefix}graph-edge")
+                selected_ref = (
+                    saved_focus.get("ref")
+                    if isinstance(saved_focus, dict) and not saved_edge
+                    else None
+                )
+                saved_layout = st.session_state.get(f"{dev_prefix}layout") or "swimlane"
+                dev_graph_key = f"{dataset_id}-dev-graph-{login}-{offset}"
                 res = render_graph_cockpit(
                     sg,
-                    key=f"{dataset_id}-dev-graph-{login}-{offset}",
+                    key=dev_graph_key,
                     title=f"@{login} 贡献与决策泳道图",
                     height=410,
                     focus_ref=f"Developer:{login}",
+                    selected_ref=selected_ref,
+                    selected_edge_key=saved_edge,
                     entity_evidence_map=catalog_info["entity_to_evidence"],
                     evidence_index=catalog_info["evidence_index"],
-                    default_layout="swimlane",
+                    default_layout=saved_layout,
                     projector_mode=projector_mode,
+                    on_selection_change=_make_explorer_graph_callback(
+                        dev_graph_key, dev_prefix, len(cat_items),
+                    ),
                 )
-                _handle_graph_selection(res, f"{dataset_id}-dev-{login}-{offset}-", len(passages))
+                _handle_graph_selection(res, dev_prefix, len(cat_items))
 
             # Visualize role breakdown & hot files side by side.
             r_col, f_col = st.columns([0.9, 1.1], gap="small")
@@ -756,17 +815,15 @@ def _show_developers_and_decisions(
                 else:
                     st.caption("该开发者暂未关联到 LLM 抽取的设计决策。")
             with tab_ev:
-                if passages:
-                    cat = build_evidence_catalog({"evidence": passages})
-                    rel_lv = relation_evidence_levels([], subgraph=sg, evidence=cat["catalog"])
+                if cat_items:
+                    rel_lv = relation_evidence_levels([], subgraph=sg, evidence=cat_items)
                     render_evidence_drawer(
-                        cat["catalog"],
+                        cat_items,
                         rel_lv,
-                        state_prefix=f"{dataset_id}-dev-{login}-{offset}-",
+                        state_prefix=dev_prefix,
                         heading=f"@{login} 参与 PR 原文核验",
-                        focus_context=st.session_state.get(
-                            f"{dataset_id}-dev-{login}-{offset}-graph-focus"
-                        ),
+                        focus_context=st.session_state.get(f"{dev_prefix}graph-focus"),
+                        projector_mode=projector_mode,
                     )
                 else:
                     st.caption("本页无直接挂接的原文证据。")
@@ -821,10 +878,14 @@ def _show_developers_and_decisions(
         res = inv.get("result") or {}
         items = res.get("items") or []
         total_decs = res.get("total", len(items))
-        st.caption(f"匹配到 **{total_decs}** 条 Decision 节点（按 `ABOUT` 挂接主体）")
+        shown_limit = 16
+        more_note = (
+            f"（展示前 {shown_limit} 条，可筛选缩小范围）" if len(items) > shown_limit else ""
+        )
+        st.caption(f"匹配到 **{total_decs}** 条 Decision 节点（按 `ABOUT` 挂接主体）{more_note}")
         if not items:
             st.info("没有符合当前筛选条件的设计决策。")
-        for idx, row in enumerate(items[:14], 1):
+        for idx, row in enumerate(items[:shown_limit], 1):
             linked = "、".join(f"`{r}`" for r in (row.get("linked_refs") or [])) or "未绑定主体"
             with st.container(border=True):
                 st.markdown(

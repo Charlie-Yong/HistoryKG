@@ -398,6 +398,7 @@ def render_direct_answer_card(
     active_evidence: int = 1,
     evidence_only: bool = False,
     projector_mode: bool = False,
+    on_cite_change=None,
 ):
     """Render top full-width Direct Answer card with clickable `[N]` citations."""
     tone_styles = {
@@ -428,7 +429,7 @@ def render_direct_answer_card(
         key=key,
         width="stretch",
         height="content",
-        on_cite_change=lambda: None,
+        on_cite_change=on_cite_change or (lambda: None),
     )
 
 
@@ -505,7 +506,22 @@ def developer_progress_bars_html(top_devs: list[dict], *, limit: int = 8) -> str
     )
 
 
-def show_evidence_detail_body(item: dict, relation_levels: dict | None = None):
+def _compact_id(raw: object) -> str:
+    text = str(raw or "")
+    if len(text) <= 28:
+        return text
+    if ":" in text:
+        prefix, rest = text.split(":", 1)
+        return f"{prefix}:{rest[:10]}…"
+    return text[:18] + "…"
+
+
+def show_evidence_detail_body(
+    item: dict,
+    relation_levels: dict | None = None,
+    *,
+    projector_mode: bool = False,
+):
     """Render a single evidence item cleanly inside the unified verification drawer."""
     badges = evidence_badge_html(item, relation_levels)
     if badges:
@@ -533,15 +549,18 @@ def show_evidence_detail_body(item: dict, relation_levels: dict | None = None):
         meta_bits.append(f"时间：{str(item['time'])[:19]}")
     if meta_bits:
         st.caption(" · ".join(meta_bits))
-    id_bits = []
-    if item.get("evidence_id"):
-        id_bits.append(f"证据编号：{item['evidence_id']}")
-    if item.get("source_id"):
-        id_bits.append(f"来源编号：{item['source_id']}")
-    if item.get("dataset_id"):
-        id_bits.append(f"冻结数据版本：{item['dataset_id']}")
-    if id_bits:
-        st.caption(" · ".join(id_bits))
+    if not projector_mode:
+        id_bits = []
+        if item.get("evidence_id"):
+            id_bits.append(f"证据编号：{_compact_id(item['evidence_id'])}")
+        elif item.get("passage_id") is not None:
+            id_bits.append(f"原文片段：#{item['passage_id']}")
+        if item.get("source_id"):
+            id_bits.append(f"来源：{_compact_id(item['source_id'])}")
+        if item.get("dataset_id"):
+            id_bits.append(f"冻结数据版本：{item['dataset_id']}")
+        if id_bits:
+            st.caption(" · ".join(id_bits))
 
 
 def render_evidence_drawer(
@@ -553,10 +572,12 @@ def render_evidence_drawer(
     heading: str = "统一原文核验抽屉",
     focus_context: dict | None = None,
     wide_mode: bool = False,
+    projector_mode: bool = False,
 ):
     """Unified Evidence Verification Drawer synced with Direct Answer & Graph clicks."""
     active_key = f"{state_prefix}active-ev"
     focus_key = f"{state_prefix}graph-focus"
+    edge_key = f"{state_prefix}graph-edge"
 
     if not catalog:
         with st.container(border=True):
@@ -587,6 +608,7 @@ def render_evidence_drawer(
         if focus_label:
             if hdr_r.button("显示全部", key=f"{state_prefix}clear-focus", width="stretch"):
                 st.session_state.pop(focus_key, None)
+                st.session_state.pop(edge_key, None)
                 st.rerun()
         else:
             hdr_r.caption("逐字 Unicode 核验")
@@ -656,7 +678,7 @@ def render_evidence_drawer(
         if anchor_prefix:
             st.markdown(f'<a id="{anchor_prefix}evidence-{current}"></a>', unsafe_allow_html=True)
 
-        card_title = evidence_card_label(item)
+        card_title = format_claim_markdown(evidence_card_label(item))
         if wide_mode:
             left_d, right_d = st.columns([1.3, 1.7], gap="medium")
             with left_d:
@@ -674,14 +696,20 @@ def render_evidence_drawer(
                     for idx, row in enumerate(catalog, 1):
                         badge = evidence_badge_text(row, relation_levels) or "[冻结原文]"
                         mark = "▶ " if idx == current else ""
-                        st.caption(f"{mark}[{idx}] {badge} · {evidence_card_label(row)}")
+                        st.caption(
+                            f"{mark}[{idx}] {badge} · "
+                            f"{format_claim_markdown(evidence_card_label(row))}"
+                        )
             with right_d:
-                show_evidence_detail_body(item, relation_levels)
+                show_evidence_detail_body(item, relation_levels, projector_mode=projector_mode)
         else:
             st.markdown(f"**证据 {current} · {card_title}**")
-            show_evidence_detail_body(item, relation_levels)
+            show_evidence_detail_body(item, relation_levels, projector_mode=projector_mode)
             with st.expander(f"全部证据清单（共 {total} 条）", expanded=False):
                 for idx, row in enumerate(catalog, 1):
                     badge = evidence_badge_text(row, relation_levels) or "[冻结原文]"
                     mark = "▶ " if idx == current else ""
-                    st.caption(f"{mark}[{idx}] {badge} · {evidence_card_label(row)}")
+                    st.caption(
+                        f"{mark}[{idx}] {badge} · "
+                        f"{format_claim_markdown(evidence_card_label(row))}"
+                    )

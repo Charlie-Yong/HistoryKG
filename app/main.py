@@ -451,10 +451,7 @@ def show_relation_examples(subgraph, anchor_prefix):
         st.text(f"{names[edge['from']]} → {edge['cn_name']} → {names[edge['to']]}")
 
 
-def _consume_answer_cite(ans_res, anchor_prefix: str, total_evidence: int):
-    if ans_res is None:
-        return
-    cite = getattr(ans_res, "cite", None)
+def _apply_answer_cite(cite, anchor_prefix: str, total_evidence: int):
     if not isinstance(cite, dict):
         return
     ts_key = f"{anchor_prefix}last-cite-ts"
@@ -467,12 +464,24 @@ def _consume_answer_cite(ans_res, anchor_prefix: str, total_evidence: int):
     if 1 <= num <= total_evidence:
         st.session_state[f"{anchor_prefix}active-ev"] = num
         st.session_state.pop(f"{anchor_prefix}graph-focus", None)
+        st.session_state.pop(f"{anchor_prefix}graph-edge", None)
 
 
-def _consume_graph_selection(graph_res, anchor_prefix: str, total_evidence: int):
-    if graph_res is None:
+def _consume_answer_cite(ans_res, anchor_prefix: str, total_evidence: int):
+    if ans_res is None:
         return
-    sel = getattr(graph_res, "selection", None)
+    _apply_answer_cite(getattr(ans_res, "cite", None), anchor_prefix, total_evidence)
+
+
+def _make_cite_callback(comp_key: str, anchor_prefix: str, total_evidence: int):
+    def _cb():
+        state = st.session_state.get(comp_key)
+        cite = state.get("cite") if isinstance(state, dict) else getattr(state, "cite", None)
+        _apply_answer_cite(cite, anchor_prefix, total_evidence)
+    return _cb
+
+
+def _apply_graph_selection(sel, anchor_prefix: str, total_evidence: int):
     if not isinstance(sel, dict):
         return
     ts_key = f"{anchor_prefix}last-graph-ts"
@@ -484,17 +493,23 @@ def _consume_graph_selection(graph_res, anchor_prefix: str, total_evidence: int)
     if sel.get("layout"):
         st.session_state[f"{anchor_prefix}graph-layout"] = sel["layout"]
     focus_key = f"{anchor_prefix}graph-focus"
+    edge_key = f"{anchor_prefix}graph-edge"
     active_key = f"{anchor_prefix}active-ev"
     kind = sel.get("kind")
     if kind == "clear" or not sel.get("ref"):
         st.session_state.pop(focus_key, None)
+        st.session_state.pop(edge_key, None)
         return
     nums = [n for n in (sel.get("evidence_numbers") or ()) if 1 <= n <= total_evidence]
-    label_txt = (
-        f"{sel.get('edge_from')} → {sel.get('edge_type')} → {sel.get('edge_to')}"
-        if kind == "edge"
-        else str(sel.get("ref"))
-    )
+    if kind == "edge":
+        label_txt = f"{sel.get('edge_from')} → {sel.get('edge_type')} → {sel.get('edge_to')}"
+        ek = sel.get("edge_key") or (
+            f"{sel.get('edge_from')}|{sel.get('edge_type')}|{sel.get('edge_to')}"
+        )
+        st.session_state[edge_key] = ek
+    else:
+        label_txt = str(sel.get("ref"))
+        st.session_state.pop(edge_key, None)
     st.session_state[focus_key] = {
         "ref": sel.get("ref"),
         "label": label_txt,
@@ -502,6 +517,49 @@ def _consume_graph_selection(graph_res, anchor_prefix: str, total_evidence: int)
     }
     if nums:
         st.session_state[active_key] = nums[0]
+
+
+def _consume_graph_selection(graph_res, anchor_prefix: str, total_evidence: int):
+    if graph_res is None:
+        return
+    _apply_graph_selection(getattr(graph_res, "selection", None), anchor_prefix, total_evidence)
+
+
+def _make_graph_callback(comp_key: str, anchor_prefix: str, total_evidence: int):
+    def _cb():
+        state = st.session_state.get(comp_key)
+        sel = (
+            state.get("selection")
+            if isinstance(state, dict)
+            else getattr(state, "selection", None)
+        )
+        _apply_graph_selection(sel, anchor_prefix, total_evidence)
+    return _cb
+
+
+def _render_evidence_jump_pills(nums: list[int], anchor_prefix: str, key_suffix: str):
+    """Interactive drawer jump pills (replaces dead `#anchor` links for paths & timeline)."""
+    unique = list(dict.fromkeys(nums))[:12]
+    if not unique:
+        return
+    pills_key = f"{anchor_prefix}{key_suffix}"
+
+    def _jump():
+        val = st.session_state.get(pills_key)
+        if val is not None:
+            st.session_state[f"{anchor_prefix}active-ev"] = int(val)
+            st.session_state.pop(f"{anchor_prefix}graph-focus", None)
+            st.session_state.pop(f"{anchor_prefix}graph-edge", None)
+
+    st.pills(
+        "点击直达抽屉原文",
+        unique,
+        default=None,
+        format_func=lambda n: f"核验 [{n}]",
+        key=pills_key,
+        on_change=_jump,
+        label_visibility="collapsed",
+    )
 
 
 def show_relation_card(
@@ -513,8 +571,7 @@ def show_relation_card(
     projector_mode: bool = False,
 ):
     kind = value["query"].get("kind")
-    filters = value["query"].get("filters") or {}
-    requested_mode = filters.get("answer_mode")
+    paths = value["paths"]
     title = (
         "文件依赖图"
         if kind == "dependencies"
@@ -522,7 +579,6 @@ def show_relation_card(
         if kind == "compare"
         else "Neo4j 关系路径图"
     )
-    paths = value["paths"]
     evidence_index = catalog_info["evidence_index"]
     total_ev = len(catalog_info["catalog"])
     if not paths and not (subgraph["nodes"] or subgraph["edges"]):
@@ -530,24 +586,27 @@ def show_relation_card(
 
     st.subheader(title if paths else "本次交互知识图谱")
     if subgraph["nodes"] or subgraph["edges"]:
-        mode_note = " · 离线查证" if requested_mode in {"evidence", "evidence_only"} else ""
-        st.caption(
-            f"当前图中 {subgraph['node_count']} 个实体 · {subgraph['edge_count']} 条关系"
-            f"{mode_note}。点击任意节点或边，右侧抽屉同步定位对应冻结原文。"
-        )
         saved_focus = st.session_state.get(f"{anchor_prefix}graph-focus")
-        selected_ref = saved_focus.get("ref") if isinstance(saved_focus, dict) else None
+        saved_edge = st.session_state.get(f"{anchor_prefix}graph-edge")
+        selected_ref = (
+            saved_focus.get("ref")
+            if isinstance(saved_focus, dict) and not saved_edge
+            else None
+        )
         saved_layout = st.session_state.get(f"{anchor_prefix}graph-layout")
+        graph_key = f"{anchor_prefix}graph-cockpit"
         graph_res = render_graph_cockpit(
             subgraph,
-            key=f"{anchor_prefix}graph-cockpit",
+            key=graph_key,
             title=title if paths else "本次子图",
             height=530,
             selected_ref=selected_ref,
+            selected_edge_key=saved_edge,
             entity_evidence_map=catalog_info["entity_to_evidence"],
             evidence_index=evidence_index,
             default_layout=saved_layout,
             projector_mode=projector_mode,
+            on_selection_change=_make_graph_callback(graph_key, anchor_prefix, total_ev),
         )
         _consume_graph_selection(graph_res, anchor_prefix, total_ev)
         if subgraph["edges"]:
@@ -597,6 +656,7 @@ def show_relation_card(
                             key=f"{anchor_prefix}chain-{index}", alt="知识图谱关系链")
     entities = {entity["id"]: entity for entity in path.get("entities", [])}
     all_evidence = []
+    rel_nums: list[int] = []
     for relation in path.get("relations", []):
         left, right = relation["from_id"], relation["to_id"]
         rel_kind = relation["type"]
@@ -606,12 +666,20 @@ def show_relation_card(
             f" → {label(entities.get(right, {}), right)}"
         )
         strength = RELATION_LEVELS.get(rel_kind, "图谱关系")
-        citations = evidence_links(relation.get("evidence_ids", []), evidence_index, anchor_prefix)
+        nums = [
+            evidence_index[eid]
+            for eid in dict.fromkeys(relation.get("evidence_ids", []))
+            if eid in evidence_index
+        ]
+        rel_nums.extend(nums)
+        cite_txt = "、".join(f"证据 [{n}]" for n in nums)
         st.markdown(
-            f"`{rel_kind}` · [{strength}] · {citations}"
-            if citations else f"`{rel_kind}` · [{strength}]"
+            f"`{rel_kind}` · [{strength}] · {cite_txt}"
+            if cite_txt else f"`{rel_kind}` · [{strength}]"
         )
         all_evidence.extend(relation.get("evidence_ids", []))
+    if rel_nums:
+        _render_evidence_jump_pills(rel_nums, anchor_prefix, f"path-jump-{index}")
     if not path.get("relations"):
         st.caption("这条旧记录仅提供实体顺序，未提供关系方向和名称。")
         st.write(" · ".join(label(entities.get(e, {}), e) for e in path.get("entity_ids", [])))
@@ -641,20 +709,21 @@ def show_timeline(value, evidence_index, anchor_prefix):
     events = timeline[page * page_size:(page + 1) * page_size]
     rows = []
     ids = []
+    tl_nums: list[int] = []
     for event in events:
         left, right = event["from_id"], event["to_id"]
         ids.extend(event["evidence_ids"])
+        ev_nums = [evidence_index[eid] for eid in event["evidence_ids"] if eid in evidence_index]
+        tl_nums.extend(ev_nums)
         rows.append({
             "时间": event["occurred_at"], "事件类型": event["type"],
             "起点": label(entities.get(left, {}), left),
             "终点": label(entities.get(right, {}), right),
-            "证据": "、".join(str(evidence_index[eid]) for eid in event["evidence_ids"]
-                            if eid in evidence_index),
+            "证据": "、".join(str(n) for n in ev_nums),
         })
     st.table(rows)
-    links = evidence_links(ids, evidence_index, anchor_prefix)
-    if links:
-        st.markdown(links)
+    if tl_nums:
+        _render_evidence_jump_pills(tl_nums, anchor_prefix, f"tl-jump-{page}")
     return ids
 
 
@@ -695,8 +764,8 @@ def show_result(
     has_timeline = bool(value.get("timeline"))
     has_visual = has_graph or has_timeline
 
-    # Question banner
-    q_text = format_claim_markdown(value["query"].get("question") or "查询结果")
+    # Question banner (plain escaped text, never raw markdown backticks inside HTML)
+    q_text = str(value["query"].get("question") or "查询结果")
     st.markdown(
         '<div class="hk-qbar">'
         '<div class="hk-qlabel">当前查证问题</div>'
@@ -767,15 +836,17 @@ def show_result(
     summary = build_direct_answer_summary(
         value, subgraph, catalog_info, relation_levels, evidence_only=evidence_only,
     )
+    ans_key = f"{anchor_prefix}direct-answer"
     active_ev = int(st.session_state.get(f"{anchor_prefix}active-ev") or 1)
     ans_res = render_direct_answer_card(
         summary,
         status=status,
         status_text=status_text,
-        key=f"{anchor_prefix}direct-answer",
+        key=ans_key,
         active_evidence=active_ev,
         evidence_only=evidence_only,
         projector_mode=projector_mode,
+        on_cite_change=_make_cite_callback(ans_key, anchor_prefix, len(catalog)),
     )
     _consume_answer_cite(ans_res, anchor_prefix, len(catalog))
 
@@ -827,6 +898,7 @@ def show_result(
                 anchor_prefix=anchor_prefix,
                 heading="原文查证抽屉" if evidence_only else "统一原文核验抽屉",
                 focus_context=st.session_state.get(f"{anchor_prefix}graph-focus"),
+                projector_mode=projector_mode,
             )
             tier_html = evidence_tier_bar_html(catalog, relation_levels)
             if tier_html:
@@ -847,6 +919,7 @@ def show_result(
                 anchor_prefix=anchor_prefix,
                 heading="原文查证抽屉" if evidence_only else "统一原文核验抽屉",
                 wide_mode=True,
+                projector_mode=projector_mode,
             )
         else:
             cited = displayed_evidence_ids(value)
@@ -956,7 +1029,7 @@ def show_job(job):
 
 def _replay_case_label(idx: int, response: dict) -> str:
     q = str((response.get("query") or {}).get("question") or "").strip()
-    short = q[:16] + ("…" if len(q) > 16 else "") if q else f"示例 {idx + 1}"
+    short = q[:11] + ("…" if len(q) > 11 else "") if q else f"示例 {idx + 1}"
     return f"案例 {idx + 1} · {short}"
 
 
@@ -1185,29 +1258,21 @@ def _render_lecture_tour(datasets: list[dict], active: dict):
         ))
     if not tour_items:
         return
-    picked = st.pills(
-        "讲稿导览",
-        [item[0] for item in tour_items],
-        default=None,
-        format_func=lambda tid: next(item[1] for item in tour_items if item[0] == tid),
-        key="lecture-tour-pills",
-        label_visibility="collapsed",
-    )
-    if picked and st.session_state.get("_last_tour_pick") != picked:
-        st.session_state["_last_tour_pick"] = picked
-        _, _, target_repo, target_mode, target_arg = next(
-            item for item in tour_items if item[0] == picked
-        )
-        ds = by_repo[target_repo]
-        if len(datasets) > 1:
-            st.session_state["active-demo-repo"] = target_repo
-        if target_mode == "explorer":
-            st.session_state[f"{ds['dataset_id']}-workspace-mode"] = WORKSPACE_MODES[1]
-            st.session_state[f"{ds['dataset_id']}-explorer-section"] = target_arg
-        else:
-            st.session_state[f"{ds['dataset_id']}-workspace-mode"] = WORKSPACE_MODES[0]
-            st.session_state["pending_tour_question"] = target_arg
-        st.rerun()
+    cols = st.columns(len(tour_items), gap="small")
+    for col, (tid, lbl, target_repo, target_mode, target_arg) in zip(
+        cols, tour_items, strict=True
+    ):
+        if col.button(lbl, key=f"lecture-tour-{tid}", width="stretch"):
+            ds = by_repo[target_repo]
+            if len(datasets) > 1:
+                st.session_state["active-demo-repo"] = target_repo
+            if target_mode == "explorer":
+                st.session_state[f"{ds['dataset_id']}-workspace-mode"] = WORKSPACE_MODES[1]
+                st.session_state[f"{ds['dataset_id']}-explorer-section"] = target_arg
+            else:
+                st.session_state[f"{ds['dataset_id']}-workspace-mode"] = WORKSPACE_MODES[0]
+                st.session_state["pending_tour_question"] = target_arg
+            st.rerun()
 
 
 def show_frozen_dataset(directory, *, projector_mode: bool = False):

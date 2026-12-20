@@ -127,6 +127,11 @@ _GRAPHQL_TYPENAME_RE = re.compile(r'"__typename"\s*:\s*"(Issue|PullRequest)"')
 _GRAPHQL_NUMBER_RE = re.compile(r'"number"\s*:\s*(\d+)')
 _RELEASE_TAG_QUOTE_RE = re.compile(r'"tag_name"\s*:\s*"([^"]+)"')
 _DIFF_FILE_RE = re.compile(r"^diff --git a/([^\s]+)", re.M)
+_BARE_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_GIT_PR_MERGE_RE = re.compile(r"官方\s+PR\s*#(\d+)\s*的合并提交[：:]\s*([0-9a-fA-F]{7,40})")
+_EARLIEST_REL_RE = re.compile(r"最早正式版[：:]\s*([^\s。，,]+)")
+_JSON_FIELD_RE = re.compile(r'"([A-Za-z_][A-Za-z0-9_]*)"\s*:')
+_NAME_STATUS_LINE_RE = re.compile(r"^[AMDRC]\d*\t([^\r\n\t]+)")
 _AST_CODE_HINT_RE = re.compile(
     r"(?:^|\n)\s*(?:from\s+[\w.]+\s+import|import\s+[\w.]+|def\s+\w+|class\s+\w+)"
 )
@@ -168,6 +173,17 @@ def _file_ref_path(ref: str) -> str:
     if not isinstance(ref, str) or not ref.startswith("File:"):
         return ""
     return ref.split(":", 1)[1].split("@", 1)[0]
+
+
+def _item_catalog_id(item: dict) -> str | None:
+    eid = item.get("evidence_id")
+    if eid:
+        return str(eid)
+    if item.get("passage_id") is not None:
+        return f"passage-{item['passage_id']}"
+    if item.get("source_id") and item.get("start") is not None and item.get("end") is not None:
+        return f"{item['source_id']}:{item['start']}:{item['end']}"
+    return None
 
 
 def relation_evidence_levels(paths, subgraph=None, evidence=None):
@@ -212,7 +228,7 @@ def relation_evidence_levels(paths, subgraph=None, evidence=None):
         for item in evidence:
             if not isinstance(item, dict):
                 continue
-            eid = item.get("evidence_id")
+            eid = _item_catalog_id(item)
             if not eid:
                 continue
             kind = item.get("source_kind") or item.get("kind")
@@ -229,11 +245,23 @@ def relation_evidence_levels(paths, subgraph=None, evidence=None):
 
 
 def evidence_levels(item, relation_levels=None):
-    rel_set = set((relation_levels or {}).get(item.get("evidence_id"), ()))
+    cid = _item_catalog_id(item)
+    rel_set = set((relation_levels or {}).get(cid, ()))
+    if item.get("evidence_id") and item.get("evidence_id") != cid:
+        rel_set.update((relation_levels or {}).get(item.get("evidence_id"), ()))
     levels = set(rel_set)
     role = item.get("evidence_role")
     if role in RELATION_LEVELS:
         levels.add(RELATION_LEVELS[role])
+    elif role in {"official_graphql_closes", "official_api_closes", "official_pr_status",
+                  "official_issue_status", "official_release"}:
+        levels.add("官方API")
+    elif role in {"first_parent_name_status", "other_tag_membership"}:
+        levels.add("Git实证")
+    elif role in {"text_claims_to_close", "release_mentions_pr"}:
+        levels.add("文本声称")
+    elif role == "decision_evidence":
+        levels.add("LLM抽取")
     source_kind = item.get("source_kind") or item.get("kind")
     if source_kind in SOURCE_LEVELS:
         # Pure AST static citations (`Imports`/`Defines`) from frozen source files should
@@ -245,7 +273,11 @@ def evidence_levels(item, relation_levels=None):
     if not levels:
         if url.startswith("https://api.github.com/") or "api.github.com/graphql" in url:
             levels.add("官方API")
-        elif quote.startswith("diff --git ") or "变更文件清单（git " in quote:
+        elif (
+            quote.startswith("diff --git ")
+            or "变更文件清单（git " in quote
+            or _BARE_SHA_RE.match(quote.strip())
+        ):
             levels.add("Git实证")
         elif item.get("context_note") in {
             "issue_body", "pr_body", "comment", "review", "review_comment",
@@ -280,15 +312,30 @@ def source_kind_label(item):
     if kind in SOURCE_KIND_NAMES:
         return SOURCE_KIND_NAMES[kind]
     url = item.get("url") or ""
-    quote = item.get("quote") or ""
+    quote = (item.get("quote") or "").strip()
     if "api.github.com/graphql" in url:
         return "GraphQL API 响应"
     if url.startswith("https://api.github.com/"):
         return "官方 API 响应"
-    if quote.startswith("diff --git ") or "变更文件清单（git " in quote:
+    if (
+        quote.startswith("diff --git ")
+        or "变更文件清单（git " in quote
+        or _BARE_SHA_RE.match(quote)
+        or _GIT_PR_MERGE_RE.search(quote)
+    ):
         return "冻结 Git 输出"
     if _BLOB_PATH_RE.search(url):
         return "冻结源码"
+    if "#issuecomment-" in url:
+        return "讨论评论"
+    if "#pullrequestreview-" in url or "#discussion_r" in url:
+        return "评审意见"
+    if re.search(r"github\.com/[^/]+/[^/]+/pull/\d+", url):
+        return "PR 讨论"
+    if re.search(r"github\.com/[^/]+/[^/]+/issues/\d+", url):
+        return "Issue 讨论"
+    if re.search(r"github\.com/[^/]+/[^/]+/commit/[0-9a-fA-F]+", url):
+        return "提交记录"
     return "冻结原文"
 
 
@@ -330,6 +377,7 @@ def _parse_graphql_quote(quote: str) -> tuple[str | None, int | None, list[int]]
 def source_ref_label(item):
     url = item.get("url") or ""
     quote = item.get("quote") or ""
+    stripped = quote.strip()
     kind = item.get("source_kind") or item.get("kind")
 
     if "api.github.com/graphql" in url:
@@ -344,6 +392,43 @@ def source_ref_label(item):
         if top_num is not None:
             return f"#{top_num} · GraphQL"
         return "GraphQL 关联查询"
+
+    # Handle git_output BEFORE generic `/releases` URLs (membership checks use `/releases` URL).
+    if (
+        kind == "git_output"
+        or quote.startswith("diff --git ")
+        or "变更文件清单（git " in quote
+        or _GIT_PR_MERGE_RE.search(quote)
+        or item.get("evidence_role") == "first_parent_name_status"
+    ):
+        pr_m = _GIT_PR_MERGE_RE.search(quote)
+        if pr_m:
+            pr_num = pr_m.group(1)
+            rel_m = _EARLIEST_REL_RE.search(quote)
+            if rel_m:
+                return f"PR #{pr_num} 正式版核验 (→ {rel_m.group(1)})"
+            if "全部不包含" in quote or "不包含" in quote:
+                return f"PR #{pr_num} 正式版核验 (未含)"
+            return f"PR #{pr_num} · 提交 {pr_m.group(2)[:8]}"
+        if item.get("evidence_role") == "first_parent_name_status":
+            ns_m = _NAME_STATUS_LINE_RE.match(stripped)
+            pr_ref = item.get("pr") or ""
+            if ns_m and pr_ref:
+                return f"{pr_ref} 变更 · {ns_m.group(1)}"
+            if ns_m:
+                return f"Git 变更 · {ns_m.group(1)}"
+        diff_m = _DIFF_FILE_RE.search(quote)
+        if diff_m:
+            return f"Git 补丁 · {diff_m.group(1)}"
+        if "git tag --contains" in quote or "最早正式版" in quote:
+            rel_m = _EARLIEST_REL_RE.search(quote)
+            return f"Git 标签核验 (→ {rel_m.group(1)})" if rel_m else "Git 标签可达核验"
+        if "变更文件清单（git " in quote:
+            return "Git 变更文件清单"
+        commit_m = re.search(r"github\.com/[^/]+/[^/]+/commit/([0-9a-fA-F]+)", url)
+        if commit_m:
+            return f"提交 {commit_m.group(1)[:12]}"
+        return "Git 核验记录"
 
     match = re.search(r"github\.com/repos/[^/]+/[^/]+/pulls/(\d+)", url)
     if match:
@@ -377,22 +462,19 @@ def source_ref_label(item):
         tag_m = _RELEASE_TAG_QUOTE_RE.search(quote)
         if tag_m:
             return f"Release {tag_m.group(1)}"
+        fld_m = _JSON_FIELD_RE.match(stripped)
+        if fld_m:
+            return f"正式版字段 · {fld_m.group(1)}"
         return "正式版清单"
-    if kind == "git_output" or quote.startswith("diff --git ") or "变更文件清单（git " in quote:
-        diff_m = _DIFF_FILE_RE.search(quote)
-        if diff_m:
-            return f"Git 补丁 · {diff_m.group(1)}"
-        if "git tag --contains" in quote or "最早正式版" in quote:
-            return "Git 标签可达核验"
-        if "变更文件清单（git " in quote:
-            return "Git 变更文件清单"
-        return "Git 核验记录"
+    if _BARE_SHA_RE.match(stripped):
+        return f"提交 {stripped[:8]}"
     return ""
 
 
 def evidence_card_label(item):
+    """Plain-text label safe for selectboxes, tooltips, and markdown wrappers."""
     source = source_kind_label(item)
-    ref = format_claim_markdown(source_ref_label(item))
+    ref = source_ref_label(item)
     return f"{ref} · {source}" if ref else source
 
 
@@ -446,6 +528,17 @@ def _evidence_entity_refs(item: dict) -> set[str]:
     refs: set[str] = set()
     url = item.get("url") or ""
     quote = item.get("quote") or ""
+    stripped = quote.strip()
+    # Direct metadata attached by GraphToolbox explorer passages (`_file_passages`, etc.).
+    for key in ("from", "to", "pr"):
+        val = item.get(key)
+        if isinstance(val, str) and val:
+            refs.add(val)
+    if isinstance(item.get("commit_sha"), str) and item["commit_sha"]:
+        sha = item["commit_sha"]
+        refs.add(f"Commit:{sha}")
+        refs.add(f"Commit:{sha[:12]}")
+        refs.add(f"Commit:{sha[:8]}")
     if "api.github.com/graphql" in url:
         typename, top_num, closing_prs = _parse_graphql_quote(quote)
         if typename == "Issue" and top_num is not None:
@@ -454,6 +547,16 @@ def _evidence_entity_refs(item: dict) -> set[str]:
             refs.add(f"PR#{top_num}")
         for pr_num in closing_prs:
             refs.add(f"PR#{pr_num}")
+    pr_m = _GIT_PR_MERGE_RE.search(quote)
+    if pr_m:
+        refs.add(f"PR#{pr_m.group(1)}")
+        sha = pr_m.group(2)
+        refs.add(f"Commit:{sha}")
+        refs.add(f"Commit:{sha[:12]}")
+        refs.add(f"Commit:{sha[:8]}")
+        rel_m = _EARLIEST_REL_RE.search(quote)
+        if rel_m:
+            refs.add(f"Release:{rel_m.group(1)}")
     for pat, prefix in (
         (r"github\.com/repos/[^/]+/[^/]+/pulls/(\d+)", "PR#"),
         (r"github\.com/[^/]+/[^/]+/pull/(\d+)", "PR#"),
@@ -469,6 +572,10 @@ def _evidence_entity_refs(item: dict) -> set[str]:
         refs.add(f"Commit:{sha}")
         refs.add(f"Commit:{sha[:12]}")
         refs.add(f"Commit:{sha[:8]}")
+    if _BARE_SHA_RE.match(stripped):
+        refs.add(f"Commit:{stripped}")
+        refs.add(f"Commit:{stripped[:12]}")
+        refs.add(f"Commit:{stripped[:8]}")
     bpath = _blob_path(url)
     if bpath:
         refs.add(f"File:{bpath}")
@@ -484,11 +591,17 @@ def _evidence_entity_refs(item: dict) -> set[str]:
 
 
 def build_evidence_catalog(value: dict, ordered_path_list: list[dict] | None = None) -> dict:
-    """Deduplicate and order all evidence answer-first with stable 1..N numbering."""
+    """Deduplicate and order all evidence answer-first with stable 1..N numbering.
+
+    Accepts both QueryResult items (`evidence_id`) and GraphToolbox Explorer
+    passages (`passage_id` without `evidence_id`).
+    """
     raw_by_id: dict[str, dict] = {}
     raw_order: list[str] = []
     for item in value.get("evidence") or ():
-        eid = item.get("evidence_id")
+        if not isinstance(item, dict):
+            continue
+        eid = _item_catalog_id(item)
         if eid and eid not in raw_by_id:
             raw_by_id[eid] = item
             raw_order.append(eid)
@@ -778,7 +891,8 @@ def build_direct_answer_summary(
             idx += 1
 
         lookup_ids = value.get("lookup_evidence_ids") or (
-            [item["evidence_id"] for item in catalog[:8]] if evidence_only else []
+            [cid for item in catalog[:8] if (cid := _item_catalog_id(item))]
+            if evidence_only else []
         )
         if lookup_ids and (evidence_only or not bullets):
             lookup_nums = [evidence_index[eid] for eid in lookup_ids if eid in evidence_index]
@@ -1034,9 +1148,17 @@ def entity_distribution_chart(entity_counts):
     if not rows:
         return None
     rows.sort(key=lambda r: (-r["count"], r["label"]))
+    y_order = [r["label"] for r in rows]
+    max_val = max(r["count"] for r in rows)
     base = alt.Chart(alt.Data(values=rows)).encode(
-        y=alt.Y("label:N", sort="-x", title=None, axis=alt.Axis(labelLimit=180)),
-        x=alt.X("count:Q", title="数量"),
+        y=alt.Y("label:N", sort=y_order, title=None, axis=alt.Axis(labelLimit=180)),
+        x=alt.X(
+            "count:Q",
+            stack=None,
+            title="数量",
+            scale=alt.Scale(domain=[0, max(1, int(max_val * 1.15) + 1)]),
+            axis=alt.Axis(tickMinStep=1, format="d"),
+        ),
     )
     bars = base.mark_bar(cornerRadiusEnd=5, height=18).encode(
         color=alt.Color("color:N", scale=None, legend=None),
@@ -1071,9 +1193,17 @@ def relation_distribution_chart(relation_counts):
     if not rows:
         return None
     rows.sort(key=lambda r: (-r["count"], r["label"]))
+    y_order = [r["label"] for r in rows]
+    max_val = max(r["count"] for r in rows)
     base = alt.Chart(alt.Data(values=rows)).encode(
-        y=alt.Y("label:N", sort="-x", title=None, axis=alt.Axis(labelLimit=195)),
-        x=alt.X("count:Q", title="数量"),
+        y=alt.Y("label:N", sort=y_order, title=None, axis=alt.Axis(labelLimit=195)),
+        x=alt.X(
+            "count:Q",
+            stack=None,
+            title="数量",
+            scale=alt.Scale(domain=[0, max(1, int(max_val * 1.15) + 1)]),
+            axis=alt.Axis(tickMinStep=1, format="d"),
+        ),
     )
     bars = base.mark_bar(cornerRadiusEnd=5, height=18).encode(
         color=alt.Color("color:N", scale=None, legend=None),
@@ -1107,27 +1237,30 @@ def closure_audit_comparison_chart(item: dict):
         claim_only_unmerged = min(claim_only, unmerged)
         claim_only_merged = max(0, claim_only - claim_only_unmerged)
         rows = [
-            {"category": "重合确认 (官方∩文本)", "count": overlap, "color": "#087A6B", "order": 1},
-            {"category": "仅官方绑定 (仅Closes)", "count": official_only, "color": "#175CD3",
-             "order": 2},
-            {"category": "仅文本声称·已合并", "count": claim_only_merged, "color": "#D97706",
-             "order": 3},
-            {"category": "仅文本声称·未合并红警", "count": claim_only_unmerged, "color": "#DC2626",
-             "order": 4},
+            {"category": "重合确认 (官方∩文本)", "count": overlap, "color": "#087A6B"},
+            {"category": "仅官方绑定 (仅Closes)", "count": official_only, "color": "#175CD3"},
+            {"category": "仅文本声称·已合并", "count": claim_only_merged, "color": "#D97706"},
+            {"category": "仅文本声称·未合并红警", "count": claim_only_unmerged, "color": "#DC2626"},
         ]
     else:
         merged_or_unknown = max(0, claims - unmerged)
         rows = [
-            {"category": "文本声称·已合并/未知", "count": merged_or_unknown, "color": "#D97706",
-             "order": 1},
-            {"category": "文本声称·未合并红警", "count": unmerged, "color": "#DC2626", "order": 2},
+            {"category": "文本声称·已合并/未知", "count": merged_or_unknown, "color": "#D97706"},
+            {"category": "文本声称·未合并红警", "count": unmerged, "color": "#DC2626"},
         ]
     if not any(r["count"] for r in rows):
         return None
+    y_order = [r["category"] for r in rows]
+    max_val = max(r["count"] for r in rows)
     base = alt.Chart(alt.Data(values=rows)).encode(
-        y=alt.Y("category:N", sort=alt.EncodingSortField("order"), title=None,
-                axis=alt.Axis(labelLimit=180)),
-        x=alt.X("count:Q", title="PR-Issue 配对数"),
+        y=alt.Y("category:N", sort=y_order, title=None, axis=alt.Axis(labelLimit=185)),
+        x=alt.X(
+            "count:Q",
+            stack=None,
+            title="PR-Issue 配对数",
+            scale=alt.Scale(domain=[0, max(2, int(max_val * 1.18) + 1)]),
+            axis=alt.Axis(tickMinStep=1, format="d"),
+        ),
     )
     bars = base.mark_bar(cornerRadiusEnd=5, height=20).encode(
         color=alt.Color("color:N", scale=None, legend=None),
@@ -1138,7 +1271,7 @@ def closure_audit_comparison_chart(item: dict):
                             color="#0F172A").encode(text=alt.Text("count:Q", format=","))
     return (
         (bars + labels)
-        .properties(height=max(110, 34 * len(rows)), background="#FFFFFF")
+        .properties(height=max(115, 34 * len(rows)), background="#FFFFFF")
         .configure_view(stroke=None)
         .configure_axis(gridColor="#EDF2F7", domainColor="#CBD5E1")
     )
@@ -1156,9 +1289,18 @@ def top_files_hotspot_chart(file_counts: list[dict], *, limit: int = 12):
         rows.append({"path": path, "short": short, "count": count})
     if not rows:
         return None
+    rows.sort(key=lambda r: (-r["count"], r["short"]))
+    y_order = [r["short"] for r in rows]
+    max_val = max(r["count"] for r in rows)
     base = alt.Chart(alt.Data(values=rows)).encode(
-        y=alt.Y("short:N", sort="-x", title=None, axis=alt.Axis(labelLimit=240)),
-        x=alt.X("count:Q", title="变更次数"),
+        y=alt.Y("short:N", sort=y_order, title=None, axis=alt.Axis(labelLimit=240)),
+        x=alt.X(
+            "count:Q",
+            stack=None,
+            title="变更次数",
+            scale=alt.Scale(domain=[0, max(2, int(max_val * 1.18) + 1)]),
+            axis=alt.Axis(tickMinStep=1, format="d"),
+        ),
     )
     bars = base.mark_bar(cornerRadiusEnd=5, height=16, color="#087A6B").encode(
         tooltip=[alt.Tooltip("path:N", title="文件路径"),
@@ -1176,8 +1318,8 @@ def top_files_hotspot_chart(file_counts: list[dict], *, limit: int = 12):
 
 
 def pr_merge_timeline_chart(prs: list[dict]):
-    """Chronological PR merge cadence chart (scatter/lollipop over merge date)."""
-    rows = []
+    """Chronological PR merge cadence chart (lollipop over merge date, data-space stems)."""
+    raw = []
     for idx, pr in enumerate(prs or ()):
         merged_at = str(pr.get("merged_at") or "").strip()
         if not merged_at:
@@ -1190,24 +1332,32 @@ def pr_merge_timeline_chart(prs: list[dict]):
             else "#6941C6" if role == "merger"
             else "#007B70"
         )
-        rows.append({
+        raw.append({
             "date": day,
             "ref": pr.get("ref") or f"PR #{idx + 1}",
             "title": str(pr.get("title") or "")[:72],
             "role": ROLE_NAMES.get(role, "已合并 PR"),
             "color": color,
-            "lane": (idx % 3) + 1,
         })
-    if not rows:
+    if not raw:
         return None
-    base = alt.Chart(alt.Data(values=rows)).encode(
+    raw.sort(key=lambda r: (r["date"], r["ref"]))
+    rows = [{**row, "lane": (idx % 3) + 1} for idx, row in enumerate(raw)]
+    y_scale = alt.Scale(domain=[0, 3.85])
+    data = alt.Data(values=rows)
+    baseline = alt.Chart(alt.Data(values=[{"y": 0}])).mark_rule(
+        color="#CBD5E1", strokeWidth=1
+    ).encode(y=alt.Y("y:Q", axis=None, scale=y_scale))
+    rail = alt.Chart(data).mark_rule(color="#CBD5E1", strokeWidth=1.2).encode(
         x=alt.X("date:T", title="合并日期", axis=alt.Axis(format="%Y-%m", labelAngle=-20)),
-        y=alt.Y("lane:Q", axis=None, scale=alt.Scale(domain=[0.3, 3.7])),
+        y=alt.Y("lane:Q", axis=None, scale=y_scale),
+        y2=alt.Y2Datum(0),
     )
-    rail = alt.Chart(alt.Data(values=rows)).mark_rule(color="#CBD5E1", strokeWidth=1.2).encode(
-        x="date:T", y=alt.value(86), y2="lane:Q",
-    )
-    pts = base.mark_circle(size=120, opacity=0.92, stroke="#FFFFFF", strokeWidth=1.2).encode(
+    pts = alt.Chart(data).mark_circle(
+        size=115, opacity=0.94, stroke="#FFFFFF", strokeWidth=1.2
+    ).encode(
+        x="date:T",
+        y=alt.Y("lane:Q", axis=None, scale=y_scale),
         color=alt.Color("color:N", scale=None, legend=None),
         tooltip=[
             alt.Tooltip("ref:N", title="PR"),
@@ -1216,11 +1366,15 @@ def pr_merge_timeline_chart(prs: list[dict]):
             alt.Tooltip("title:N", title="标题"),
         ],
     )
-    texts = base.mark_text(dy=-11, fontSize=10, fontWeight="bold", color="#334155").encode(
-        text="ref:N"
+    texts = alt.Chart(data).mark_text(
+        dy=-11, fontSize=10, fontWeight="bold", color="#334155"
+    ).encode(
+        x="date:T",
+        y=alt.Y("lane:Q", axis=None, scale=y_scale),
+        text="ref:N",
     )
     return (
-        (rail + pts + texts)
+        (baseline + rail + pts + texts)
         .properties(height=155, background="#FFFFFF")
         .configure_view(stroke=None)
         .configure_axis(gridColor="#EDF2F7", domainColor="#CBD5E1")
@@ -1228,7 +1382,7 @@ def pr_merge_timeline_chart(prs: list[dict]):
 
 
 def release_timeline_chart(release_items: list[dict]):
-    """Chronological chart of official & prerelease GitHub Releases."""
+    """Chronological lollipop chart of official & prerelease GitHub Releases."""
     rows = []
     for item in release_items or ():
         if not isinstance(item, dict) or item.get("kind") != "release":
@@ -1243,22 +1397,29 @@ def release_timeline_chart(release_items: list[dict]):
             "date": str(ts)[:10],
             "kind": "预发布" if is_pre else "正式版",
             "color": "#D97706" if is_pre else "#175CD3",
-            "y": 0.35 if is_pre else 1.0,
+            "y": 0.45 if is_pre else 1.0,
         })
     if not rows:
         return None
-    rows.sort(key=lambda r: r["date"])
-    for idx, row in enumerate(rows):
+    rows.sort(key=lambda r: (r["date"], r["tag"]))
+    formal_idx = 0
+    for row in rows:
         if row["kind"] == "正式版":
-            row["y"] = 1.0 + (idx % 2) * 0.45
-    base = alt.Chart(alt.Data(values=rows)).encode(
+            row["y"] = 0.85 + (formal_idx % 3) * 0.48
+            formal_idx += 1
+    y_scale = alt.Scale(domain=[0.0, 2.35])
+    data = alt.Data(values=rows)
+    baseline = alt.Chart(alt.Data(values=[{"y": 0}])).mark_rule(
+        color="#CBD5E1", strokeWidth=1
+    ).encode(y=alt.Y("y:Q", axis=None, scale=y_scale))
+    stems = alt.Chart(data).mark_rule(color="#CBD5E1", strokeWidth=1.2).encode(
         x=alt.X("date:T", title="发布日期", axis=alt.Axis(format="%Y")),
-        y=alt.Y("y:Q", axis=None, scale=alt.Scale(domain=[0.0, 1.9])),
+        y=alt.Y("y:Q", axis=None, scale=y_scale),
+        y2=alt.Y2Datum(0),
     )
-    stems = base.mark_rule(color="#CBD5E1", strokeWidth=1.2).encode(
-        y=alt.Y("y:Q"), y2=alt.value(108),
-    )
-    dots = base.mark_circle(size=110, stroke="#FFFFFF", strokeWidth=1.4).encode(
+    dots = alt.Chart(data).mark_circle(size=110, stroke="#FFFFFF", strokeWidth=1.4).encode(
+        x="date:T",
+        y=alt.Y("y:Q", axis=None, scale=y_scale),
         color=alt.Color("color:N", scale=None, legend=None),
         tooltip=[
             alt.Tooltip("tag:N", title="版本标签"),
@@ -1266,19 +1427,23 @@ def release_timeline_chart(release_items: list[dict]):
             alt.Tooltip("kind:N", title="类型"),
         ],
     )
-    labels = base.mark_text(dy=-10, fontSize=10, fontWeight="bold", color="#1E293B").encode(
-        text="tag:N"
+    labels = alt.Chart(data).mark_text(
+        dy=-10, fontSize=10, fontWeight="bold", color="#1E293B"
+    ).encode(
+        x="date:T",
+        y=alt.Y("y:Q", axis=None, scale=y_scale),
+        text="tag:N",
     )
     return (
-        (stems + dots + labels)
-        .properties(height=145, background="#FFFFFF")
+        (baseline + stems + dots + labels)
+        .properties(height=155, background="#FFFFFF")
         .configure_view(stroke=None)
         .configure_axis(gridColor="#EDF2F7", domainColor="#CBD5E1")
     )
 
 
 def decision_status_chart(dec_counts: dict):
-    """Single-row 100%-normalized or count-proportional stacked bar for Decision statuses."""
+    """Single-row proportional stacked bar for Decision statuses."""
     total = sum(int(v or 0) for v in (dec_counts or {}).values())
     if not total:
         return None
@@ -1298,9 +1463,16 @@ def decision_status_chart(dec_counts: dict):
     if not rows:
         return None
     chart = alt.Chart(alt.Data(values=rows)).mark_bar(height=24, cornerRadius=4).encode(
-        x=alt.X("count:Q", stack="zero", title=None, axis=alt.Axis(labels=False, ticks=False)),
+        x=alt.X(
+            "count:Q",
+            stack="zero",
+            title=None,
+            scale=alt.Scale(domain=[0, total]),
+            axis=None,
+        ),
         y=alt.Y("row:N", axis=None),
         color=alt.Color("color:N", scale=None, legend=None),
+        detail="status:N",
         tooltip=[
             alt.Tooltip("status:N", title="决策状态"),
             alt.Tooltip("count:Q", title="数量"),
@@ -1327,9 +1499,17 @@ def developer_role_chart(prs: list[dict]):
         {"role": ROLE_NAMES.get(role, role), "count": count, "color": palette.get(role, "#475569")}
         for role, count in counts.most_common()
     ]
+    y_order = [r["role"] for r in rows]
+    max_val = max(r["count"] for r in rows)
     base = alt.Chart(alt.Data(values=rows)).encode(
-        y=alt.Y("role:N", sort="-x", title=None),
-        x=alt.X("count:Q", title="本页 PR 数"),
+        y=alt.Y("role:N", sort=y_order, title=None),
+        x=alt.X(
+            "count:Q",
+            stack=None,
+            title="本页 PR 数",
+            scale=alt.Scale(domain=[0, max(2, int(max_val * 1.2) + 1)]),
+            axis=alt.Axis(tickMinStep=1, format="d"),
+        ),
     )
     bars = base.mark_bar(cornerRadiusEnd=4, height=18).encode(
         color=alt.Color("color:N", scale=None, legend=None),
@@ -1365,39 +1545,48 @@ def ab_comparison_chart(kg_result: dict, text_result: dict):
 
     kg_m = _extract(kg_result)
     tx_m = _extract(text_result)
+    metrics_order = ["耗时 (秒)", "查证步数", "子图关系", "逐字引文", "Token (千)"]
     rows = []
-    for metric in ("耗时 (秒)", "查证步数", "子图关系", "逐字引文", "Token (千)"):
-        rows.append({"metric": metric, "arm": "图谱臂 (kg_agent)", "value": kg_m[metric],
-                     "color": "#175CD3"})
-        rows.append({"metric": metric, "arm": "文本对照臂 (text_agent)", "value": tx_m[metric],
-                     "color": "#94A3B8"})
-    chart = (
-        alt.Chart(alt.Data(values=rows))
-        .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
-        .encode(
-            x=alt.X("arm:N", title=None, axis=alt.Axis(labels=False, ticks=False)),
-            y=alt.Y("value:Q", title=None),
-            color=alt.Color(
-                "arm:N",
-                scale=alt.Scale(
-                    domain=["图谱臂 (kg_agent)", "文本对照臂 (text_agent)"],
-                    range=["#175CD3", "#94A3B8"],
-                ),
-                legend=alt.Legend(orient="top", title=None),
+    for metric in metrics_order:
+        rows.append({"metric": metric, "arm": "图谱臂 (kg_agent)", "value": kg_m[metric]})
+        rows.append({"metric": metric, "arm": "文本对照臂 (text_agent)", "value": tx_m[metric]})
+    base = alt.Chart(alt.Data(values=rows)).encode(
+        x=alt.X("arm:N", title=None, axis=alt.Axis(labels=False, ticks=False)),
+        y=alt.Y("value:Q", stack=None, title=None),
+    )
+    bars = base.mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4, width=42).encode(
+        color=alt.Color(
+            "arm:N",
+            scale=alt.Scale(
+                domain=["图谱臂 (kg_agent)", "文本对照臂 (text_agent)"],
+                range=["#175CD3", "#94A3B8"],
             ),
-            column=alt.Column("metric:N", title=None,
-                              header=alt.Header(labelFontSize=12, labelFontWeight="bold")),
-            tooltip=[
-                alt.Tooltip("metric:N", title="指标"),
-                alt.Tooltip("arm:N", title="对照臂"),
-                alt.Tooltip("value:Q", title="数值"),
-            ],
+            legend=alt.Legend(orient="top", title=None),
+        ),
+        tooltip=[
+            alt.Tooltip("metric:N", title="指标"),
+            alt.Tooltip("arm:N", title="对照臂"),
+            alt.Tooltip("value:Q", title="数值"),
+        ],
+    )
+    labels = base.mark_text(dy=-6, fontSize=11, fontWeight="bold", color="#0F172A").encode(
+        text=alt.Text("value:Q")
+    )
+    return (
+        (bars + labels)
+        .properties(width=175, height=150)
+        .facet(
+            column=alt.Column(
+                "metric:N",
+                sort=metrics_order,
+                title=None,
+                header=alt.Header(labelFontSize=12, labelFontWeight="bold"),
+            )
         )
-        .properties(width=110, height=135, background="#FFFFFF")
         .resolve_scale(y="independent")
         .configure_view(stroke="#E2E8F0")
+        .properties(background="#FFFFFF")
     )
-    return chart
 
 
 def timeline_rail_chart(events: list[dict], entities: dict):
