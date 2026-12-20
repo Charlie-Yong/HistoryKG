@@ -1258,21 +1258,34 @@ def _render_lecture_tour(datasets: list[dict], active: dict):
         ))
     if not tour_items:
         return
+    def _apply_lecture_tour(
+        target_repo: str,
+        target_dataset_id: str,
+        target_mode: str,
+        target_arg: str,
+        multi_repo: bool,
+    ):
+        if multi_repo:
+            st.session_state["active-demo-repo"] = target_repo
+        if target_mode == "explorer":
+            st.session_state[f"{target_dataset_id}-workspace-mode"] = WORKSPACE_MODES[1]
+            st.session_state[f"{target_dataset_id}-explorer-section"] = target_arg
+        else:
+            st.session_state[f"{target_dataset_id}-workspace-mode"] = WORKSPACE_MODES[0]
+            st.session_state["pending_tour_question"] = target_arg
+
     cols = st.columns(len(tour_items), gap="small")
     for col, (tid, lbl, target_repo, target_mode, target_arg) in zip(
         cols, tour_items, strict=True
     ):
-        if col.button(lbl, key=f"lecture-tour-{tid}", width="stretch"):
-            ds = by_repo[target_repo]
-            if len(datasets) > 1:
-                st.session_state["active-demo-repo"] = target_repo
-            if target_mode == "explorer":
-                st.session_state[f"{ds['dataset_id']}-workspace-mode"] = WORKSPACE_MODES[1]
-                st.session_state[f"{ds['dataset_id']}-explorer-section"] = target_arg
-            else:
-                st.session_state[f"{ds['dataset_id']}-workspace-mode"] = WORKSPACE_MODES[0]
-                st.session_state["pending_tour_question"] = target_arg
-            st.rerun()
+        ds = by_repo[target_repo]
+        col.button(
+            lbl,
+            key=f"lecture-tour-{tid}",
+            width="stretch",
+            on_click=_apply_lecture_tour,
+            args=(target_repo, ds["dataset_id"], target_mode, target_arg, len(datasets) > 1),
+        )
 
 
 def show_frozen_dataset(directory, *, projector_mode: bool = False):

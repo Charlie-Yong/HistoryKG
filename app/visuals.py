@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from datetime import date as _date
 from html import escape
 
 import altair as alt
@@ -1342,8 +1343,27 @@ def pr_merge_timeline_chart(prs: list[dict]):
     if not raw:
         return None
     raw.sort(key=lambda r: (r["date"], r["ref"]))
-    rows = [{**row, "lane": (idx % 3) + 1} for idx, row in enumerate(raw)]
-    y_scale = alt.Scale(domain=[0, 3.85])
+    parsed_days: list[int] = []
+    for row in raw:
+        try:
+            parsed_days.append(_date.fromisoformat(row["date"]).toordinal())
+        except ValueError:
+            parsed_days.append(0)
+    span = (max(parsed_days) - min(parsed_days)) if parsed_days else 0
+    cluster_gap = max(10, int(span * 0.085))
+    rows = []
+    lane = 1
+    prev_day: int | None = None
+    for row, day in zip(raw, parsed_days, strict=True):
+        if prev_day is not None and abs(day - prev_day) <= cluster_gap:
+            lane += 1
+        else:
+            lane = 1
+        prev_day = day
+        rows.append({**row, "lane": lane})
+    max_lane = max(r["lane"] for r in rows)
+    y_scale = alt.Scale(domain=[0, max(3.85, max_lane + 0.9)])
+    chart_height = max(165, 32 * max_lane + 42)
     data = alt.Data(values=rows)
     baseline = alt.Chart(alt.Data(values=[{"y": 0}])).mark_rule(
         color="#CBD5E1", strokeWidth=1
@@ -1354,7 +1374,7 @@ def pr_merge_timeline_chart(prs: list[dict]):
         y2=alt.Y2Datum(0),
     )
     pts = alt.Chart(data).mark_circle(
-        size=115, opacity=0.94, stroke="#FFFFFF", strokeWidth=1.2
+        size=105, opacity=0.94, stroke="#FFFFFF", strokeWidth=1.2
     ).encode(
         x="date:T",
         y=alt.Y("lane:Q", axis=None, scale=y_scale),
@@ -1367,7 +1387,7 @@ def pr_merge_timeline_chart(prs: list[dict]):
         ],
     )
     texts = alt.Chart(data).mark_text(
-        dy=-11, fontSize=10, fontWeight="bold", color="#334155"
+        dy=-10, fontSize=10, fontWeight="bold", color="#334155"
     ).encode(
         x="date:T",
         y=alt.Y("lane:Q", axis=None, scale=y_scale),
@@ -1375,7 +1395,7 @@ def pr_merge_timeline_chart(prs: list[dict]):
     )
     return (
         (baseline + rail + pts + texts)
-        .properties(height=155, background="#FFFFFF")
+        .properties(height=chart_height, background="#FFFFFF")
         .configure_view(stroke=None)
         .configure_axis(gridColor="#EDF2F7", domainColor="#CBD5E1")
     )

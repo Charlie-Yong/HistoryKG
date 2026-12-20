@@ -603,15 +603,23 @@ def render_evidence_drawer(
         focus_label = str(focus_context.get("label") or focus_context.get("ref"))
 
     with st.container(border=True):
-        hdr_l, hdr_r = st.columns([3.2, 1.3], vertical_alignment="center")
+        hdr_l, hdr_r = st.columns([3.3, 1.2], vertical_alignment="center")
         hdr_l.markdown(f"**{heading}** · 第 **{current}** / {total} 条")
         if focus_label:
-            if hdr_r.button("显示全部", key=f"{state_prefix}clear-focus", width="stretch"):
+            def _clear_focus():
                 st.session_state.pop(focus_key, None)
                 st.session_state.pop(edge_key, None)
-                st.rerun()
+
+            hdr_r.button(
+                "显示全部", key=f"{state_prefix}clear-focus", width="stretch",
+                on_click=_clear_focus,
+            )
         else:
-            hdr_r.caption("逐字 Unicode 核验")
+            hdr_r.markdown(
+                '<div style="text-align:right;font-size:12px;color:#64748B;'
+                'white-space:nowrap;">逐字核验</div>',
+                unsafe_allow_html=True,
+            )
 
         if focus_label:
             matched_cnt = len(visible_nums) if focus_context.get("evidence_numbers") else 0

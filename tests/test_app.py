@@ -1691,3 +1691,107 @@ def test_git_release_check_bare_sha_and_no_backticks_in_plain_labels_or_qbar():
         assert "为什么弃用 __version__？" in qbar
         assert "`__version__`" not in qbar
 
+
+def test_dual_repo_lecture_tour_buttons_switch_without_widget_state_error(tmp_path, monkeypatch):
+    """Clicking cross-repo lecture tour buttons must use on_click and never raise widget errors."""
+    its_dir = tmp_path / "itsdangerous"
+    blinker_dir = tmp_path / "blinker"
+    its_dir.mkdir()
+    blinker_dir.mkdir()
+    (its_dir / "manifest.json").write_text(json.dumps({
+        "dataset_id": "dataset:its",
+        "profile_version": "full_history_v1",
+        "repo": "pallets/itsdangerous",
+        "retrieved_at": "2026-11-16T06:31:18Z",
+        "sources": [{"id": "s1"}],
+    }), encoding="utf-8")
+    (blinker_dir / "manifest.json").write_text(json.dumps({
+        "dataset_id": "dataset:blinker",
+        "profile_version": "full_history_v1",
+        "repo": "pallets-eco/blinker",
+        "retrieved_at": "2026-11-26T00:00:00Z",
+        "sources": [{"id": "s2"}],
+    }), encoding="utf-8")
+    monkeypatch.setenv("HISTORYKG_DEMO_DATASET_DIR", str(its_dir))
+    monkeypatch.setenv("HISTORYKG_EXTRA_DATASET_DIRS", str(blinker_dir))
+
+    def fake_explore(dataset_id, **kwargs):
+        if kwargs.get("entity_ref") == "Project":
+            return {
+                "mode": "aggregate",
+                "item": {
+                    "entity": "Project",
+                    "has_closure_data": True,
+                    "pair_count": 2,
+                    "official_closes_count": 1,
+                    "claims_to_close_count": 2,
+                    "claim_only_count": 1,
+                    "official_only_count": 0,
+                    "unmerged_claims_count": 1,
+                    "unknown_merge_count": 0,
+                    "previous_offset": None,
+                    "next_offset": None,
+                    "official_closes": [
+                        {"pr": "PR#141", "issue": "Issue#128", "merged": True, "state": "MERGED"}
+                    ],
+                    "claims_to_close": [
+                        {"pr": "PR#57", "issue": "Issue#56", "merged": False, "state": "CLOSED"}
+                    ],
+                    "graph_nodes": [],
+                    "graph_edges": [],
+                    "passages": [],
+                },
+            }
+        return {
+            "mode": "overview",
+            "repo": (
+                "pallets-eco/blinker"
+                if dataset_id == "dataset:blinker"
+                else "pallets/itsdangerous"
+            ),
+            "entity_counts": {"PullRequest": 10},
+            "relation_counts": {"Closes": 5},
+            "official_releases": ["1.9.0"],
+            "decision_status_counts": {"accepted": 1},
+            "top_developers": [],
+            "sample_files": ["src/itsdangerous/signer.py"],
+        }
+
+    with patch("app.backend.explore", side_effect=fake_explore):
+        page = AppTest.from_file("../app/main.py", default_timeout=20).run()
+        assert not page.exception
+        tour_btn = next(b for b in page.button if "Blinker 关闭审计" in b.label)
+        page = tour_btn.click().run()
+        assert not page.exception
+        assert page.session_state["active-demo-repo"] == "pallets-eco/blinker"
+        assert page.session_state["dataset:blinker-workspace-mode"] == "交互图谱探查（0 费用）"
+        assert page.session_state["dataset:blinker-explorer-section"] == "官方关闭审计"
+
+
+def test_pr_merge_timeline_stacks_dense_cluster_without_collision():
+    """Dense PR bursts within a few days must occupy distinct vertical lanes."""
+    from app.visuals import pr_merge_timeline_chart
+
+    prs = [
+        {
+            "ref": f"PR#{370 + i}",
+            "title": f"Change {i}",
+            "merged_at": f"2024-04-{12 + (i % 4):02d}T10:00:00Z",
+        }
+        for i in range(6)
+    ] + [
+        {"ref": "PR#352", "title": "Earlier", "merged_at": "2023-07-01T10:00:00Z"},
+    ]
+    spec = pr_merge_timeline_chart(prs).to_dict()
+    rows = next(
+        layer["data"]["values"]
+        for layer in spec["layer"]
+        if isinstance(layer.get("data"), dict)
+        and isinstance(layer["data"].get("values"), list)
+        and layer["data"]["values"]
+        and "lane" in layer["data"]["values"][0]
+    )
+    april_lanes = [r["lane"] for r in rows if r["date"].startswith("2024-04")]
+    assert len(set(april_lanes)) == 6
+
+
