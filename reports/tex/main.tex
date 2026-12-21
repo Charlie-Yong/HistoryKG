@@ -190,11 +190,11 @@
   \centering
   \includegraphics[width=0.475\textwidth]{figures/fig6_workbench_demo.png}\hfill
   \includegraphics[width=0.475\textwidth]{figures/fig8_blinker_closes_audit.png}
-  \caption{升级版 Streamlit 工作台在 1280×720+ 实机界面截图。左图（\texttt{fig6}）：\texttt{ItsDangerous} 在线问答模式查询 \texttt{signer.py} AST 依赖与历史 PR（展示六项遥测、带 \texttt{[Git实证]} 徽章的论断卡片与 31 实体 / 30 关系的 2D Neo4j 子图）；右图（\texttt{fig8}）：0 模型调用交互探查 \texttt{pallets-eco/blinker} 官方关闭审计视图，2×3 零交叉双弧直观对比 5 条官方 \texttt{Closes}（蓝实线）与 5 条 \texttt{ClaimsToClose}（橙虚线），揪出未合并自称关闭的 \texttt{PR\#57}。}
+  \caption{升级版 Streamlit 直答可视化驾驶舱实机截图（12 月 21 日）。左图（\texttt{fig6}）：\texttt{ItsDangerous} 查询 \texttt{signer.py} AST 依赖与历史 PR，顶部全宽直接回答总览卡用轻量彩色角标 \texttt{[1]–[26]} 聚合 12 条要点，下方左栏为 AST 三栏依赖流图（31 实体 / 30 关系），右栏为联动统一原文核验抽屉（\texttt{[AST静态]}）；右图（\texttt{fig8}）：0 模型调用探查 \texttt{pallets-eco/blinker} 官方关闭审计，含四分对比条（红柱警示未合并自称关闭）、2×3 零交叉双弧图与联动原文抽屉。}
   \label{fig:workbench}
 \end{figure*}
 
-图~\ref{fig:workbench} 展示了升级后的 Streamlit 双仓工作台实拍界面。工作台顶部支持一键切换 \texttt{pallets/itsdangerous} 与 \texttt{pallets-eco/blinker}，并提供三大互斥模式：\textbf{「智能图谱查证（默认推荐）」}、\textbf{「快速单轮回答」}（v2 3.4\,s 秒级通道）与严格零模型调用的\textbf{「只查证据（可离线）」}；此外设有独立\textbf{「交互图谱探查（0 费用）」}视图（含全图总览、官方关闭审计、版本增量总账、文件 AST 与演化及开发者与决策五类面板）。在 \texttt{Blinker} 的官方关闭审计面板（图~\ref{fig:workbench} 右）中，2×3 零交叉布局并排呈现了 4 对双弧一致（\texttt{PR\#141}、\texttt{\#174}、\texttt{\#83}、\texttt{\#63}）、1 对仅官方绑定（\texttt{PR\#41} $\to$ \texttt{Issue\#46}）与 1 对未合并却自称关闭（\texttt{PR\#57} $\to$ \texttt{Issue\#56}）。配套的便携启动器 \texttt{tools/launch\_demo.py} 可自动探测可用 JDK 21（拒绝 macOS \texttt{/usr/bin/java} 占位桩）与 Neo4j 5.26，在含非 ASCII 中文路径时通过英文路径别名访问运行目录（Windows 使用目录联接），并通过 \texttt{started\_by\_self} 标志确保安全生命周期隔离。
+图~\ref{fig:workbench} 展示了升级后的 Streamlit 双仓直答可视化驾驶舱。顶栏提供双仓切换、四步讲稿快捷导览与一键\textbf{「教室投影模式」}（放大字号并隐藏诊断 JSON），并保留\textbf{「智能图谱查证（默认推荐）」}、\textbf{「快速单轮回答」}（v2 3.4\,s 秒级通道）与严格零模型调用的\textbf{「只查证据（可离线）」}三种模式及独立\textbf{「交互图谱探查（0 费用）」}五视角。问答页采用“上方全宽直接回答总览卡 + 下方 65\% 交互图谱（支持三栏流图、语义泳道、防碰撞力图、邻接矩阵及全屏放大）+ 35\% 统一原文核验抽屉”布局，点击句末角标或图谱节点/边即可逐字核验原文；无图谱问题自动铺满全宽。在 \texttt{Blinker} 官方关闭审计视图（图~\ref{fig:workbench} 右）中，四分对比条与 2×3 双弧图并排呈现 4 对重合（\texttt{PR\#141}、\texttt{\#174}、\texttt{\#83}、\texttt{\#63}）、1 对仅官方绑定（\texttt{PR\#41} $\to$ \texttt{Issue\#46}）与 1 对未合并却自称关闭（\texttt{PR\#57} $\to$ \texttt{Issue\#56}）。配套的便携启动器 \texttt{tools/launch\_demo.py} 可自动探测可用 JDK 21（拒绝 macOS \texttt{/usr/bin/java} 占位桩）与 Neo4j 5.26，在含非 ASCII 中文路径时通过英文路径别名访问运行目录（Windows 使用目录联接），并通过 \texttt{started\_by\_self} 标志确保安全生命周期隔离。
 
 \section{实验设计与实证结果}
 \label{sec:exp}
@@ -438,6 +438,7 @@ P6 参考与实验 & 待填报 & 待填报 & 独立参考与评审（测试隔�
 \textbf{v12.2}\newline (12-05 留档) & 前置 \texttt{expand.py} 与实名历史包 & 仓外历史实名留档，不与 v13 混算 \\
 \textbf{Stage 2}\newline (\texttt{361c2c65}) & 首次多轮 54 首答（A+D 17 题 39/45 vs 41.5/45） & 暴露 6 类接口缺陷；3.93 元独立记账 \\
 \textbf{Stage 3 / v13}\newline (\texttt{7394335d}) & 62 首答（21 题 55/57 vs 52/57）、Group G 24.0/24、Action 2、287 通过 & 当前主线：3.03 元 (S3) + 3.82 元 (A2) + 0.38 元 (5路) 各自独立 \\
+\textbf{12 月 21 日}\newline (前端驾驶舱) & 直答卡 + 统一抽屉 + 五视角可视化 + 6 项展示 Bug 修复 & 隔离实库 \textbf{400 通过、0 跳过}；后端与实验零改动 \\
 \bottomrule
 \end{tabularx}
 \caption{HistoryKG 各冻结版本基线隔离与收据追溯总表。}

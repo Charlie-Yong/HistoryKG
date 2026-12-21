@@ -2,6 +2,14 @@
 
 2026-12-12，基于 `0195e19`。第一轮检查在 Windows、Python 3.11.5、JDK 21、Neo4j Community 5.26 和 PostgreSQL 16.4 下进行。保留 v13 及更早的题单、首答、评分和计时。新版报告及答辩文件单独命名。
 
+## 2026-12-21 · 前端直答可视化驾驶舱
+
+在 `feat/frontend-visual-cockpit`（基于 `b6bd04c`，`historykg/` 与 `tools/` 零改动）将工作台重构为直答总览卡 + 65%/35% 可视化驾驶舱 + 统一原文核验抽屉，并升级 0 费用探查五视角与 6 题单题胶囊回放，同步修复 6 项前端缺陷（路径/时间线独有证据丢弃与重号、`kg_agent` AST 源码引文错标 `[Git实证]`、缺口默认展开与 `dataset_coverage` 误计、`api.github.com/graphql` 盲盒标签与裸英文上下文、探查页决策状态筛选枚举错配、双仓导览按钮跨仓 `on_click` 状态异常）及密集 PR 合并时间图纵向错层。
+
+- 本机隔离临时 PostgreSQL 16.4、临时测试 Neo4j 5.26、只读冻结 ItsDangerous Neo4j 与 Flask 扩展分片下运行全套 `pytest -q -rs`，**400 项通过、0 失败、0 跳过**（57.23 s）。
+- Ruff 与带六人名单的 `--staged`、`--tracked` 隐私扫描均 0 错误；无头 Chrome 12 场景点击与截图核验 0 控制台/JS/Streamlit 报错，跨仓导览、`[2]` 角标联动抽屉与教室投影模式均通过。
+- 重截 `fig6_workbench_demo.png`、`fig8_blinker_closes_audit.png` 并同步重编修订版 PDF，保留全部历史实验数字不变。
+
 ## 图谱查证与原文复验
 
 2026-12-17，双仓冻结数据，使用 Streamlit AppTest 在智能图谱查证模式输入一道自由题并点击四个示例。两轮各五题，末轮 5 题均有聚合子图，显式路径列表均为空。工具共调用 18 次，无报错。查关系 5 次，核 Git 7 次，盘点与搜索各 3 次。关系工具能直接返回原文，这一轮无需另调 `read_source`。
