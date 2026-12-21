@@ -323,9 +323,13 @@ def _show_project_audit(dataset_id: str, repo: str, *, projector_mode: bool = Fa
     if audit_chart is not None:
         with st.container(border=True):
             st.markdown("**全仓关闭审计四分对比（官方 API vs 正文文本声称）**")
-            st.caption(
-                "蓝实线=官方 Closes · 橙虚线=文本 ClaimsToClose；红柱提示未合并却自称关闭的 PR。"
+            legend = (
+                "蓝实线=官方 Closes · 橙虚线=文本 ClaimsToClose；"
+                "红柱提示未合并却自称关闭的 PR。"
             )
+            if item.get("unknown_merge_count"):
+                legend += "灰柱表示缺少合并状态记录（未知 ≠ 已合并）。"
+            st.caption(legend)
             st.altair_chart(audit_chart, width="stretch", theme=None)
 
     if not total:

@@ -575,8 +575,57 @@ def test_closure_audit_pairs_keep_both_relations_and_dedupe(toolbox):
     assert item["official_closes_count"] == 1 and item["claims_to_close_count"] == 2
     assert item["claim_only_count"] == 1 and item["official_only_count"] == 0
     assert item["unmerged_claims_count"] == 1
+    assert item["claim_only_unmerged_count"] == 1
+    assert item["claim_only_unknown_count"] == 0
     assert len(item["graph_edges"]) == 3
     assert any(p.get("evidence_role") == "official_graphql_closes" for p in item["passages"])
+
+
+def test_closure_audit_unknown_claim_only_flows_cleanly_to_chart(tmp_path):
+    from app.visuals import closure_audit_comparison_chart
+    from historykg.io import freeze_api_source
+
+    manifest = {"dataset_id": DATASET, "repo": REPO}
+    nodes = [
+        {"type": "Project", "id": "root", "repo": REPO, "properties": {}},
+        {"type": "PullRequest", "id": "pr_ok", "properties": {"number": 141}},
+        {"type": "Issue", "id": "iss_ok", "properties": {"number": 128}},
+        {"type": "PullRequest", "id": "pr_unk", "properties": {"number": 57}},
+        {"type": "Issue", "id": "iss_unk", "properties": {"number": 56}},
+    ]
+    edges = [
+        {"type": "Closes", "id": "e1", "from_id": "pr_ok", "to_id": "iss_ok", "evidence_ids": []},
+        {"type": "ClaimsToClose", "id": "e2", "from_id": "pr_ok", "to_id": "iss_ok",
+         "evidence_ids": []},
+        {"type": "ClaimsToClose", "id": "e3", "from_id": "pr_unk", "to_id": "iss_unk",
+         "evidence_ids": []},
+    ]
+    # Only PR#141 has an API status record; PR#57 merge status is intentionally missing.
+    sources = [
+        freeze_api_source(
+            **manifest, endpoint=f"repos/{REPO}/pulls/141", retrieved_at=STAMP,
+            payload={"number": 141, "merged": True, "state": "closed"},
+        )
+    ]
+    url = f"sqlite:///{tmp_path / 'unknown_audit.sqlite'}"
+    _populate_source_index(url, sources)
+    graph = {"entities": nodes, "relations": edges, "evidence": []}
+    item = GraphToolbox(graph, url, tmp_path, manifest=manifest).inspect_graph_entity(
+        ["Project"], view="aggregate"
+    )["items"][0]
+    assert item["has_closure_data"] is True
+    assert item["claim_only_count"] == 1
+    assert item["unmerged_claims_count"] == 0
+    assert item["unknown_merge_count"] == 1
+    assert item["claim_only_unmerged_count"] == 0
+    assert item["claim_only_unknown_count"] == 1
+
+    chart_rows = closure_audit_comparison_chart(item).to_dict()["data"]["values"]
+    counts = {r["category"]: r["count"] for r in chart_rows}
+    assert counts["重合确认 (官方∩文本)"] == 1
+    assert counts["仅文本声称·已合并"] == 0
+    assert counts["仅文本声称·合并状态未知"] == 1
+    assert counts["仅文本声称·未合并红警"] == 0
 
 
 @pytest.mark.parametrize("mode", ["kg_agent", "text_agent"])

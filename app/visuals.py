@@ -1226,29 +1226,52 @@ def relation_distribution_chart(relation_counts):
 
 
 def closure_audit_comparison_chart(item: dict):
-    """Four-category bar chart comparing Official Closes vs Text ClaimsToClose."""
+    """Bar chart comparing Official Closes vs Text ClaimsToClose without mislabeling unknowns."""
     has_data = bool(item.get("has_closure_data"))
     official = int(item.get("official_closes_count") or 0)
     claims = int(item.get("claims_to_close_count") or 0)
     unmerged = int(item.get("unmerged_claims_count") or 0)
+    unknown = int(item.get("unknown_merge_count") or 0)
     if has_data:
         claim_only = int(item.get("claim_only_count") or 0)
         official_only = int(item.get("official_only_count") or 0)
         overlap = max(0, official - official_only)
-        claim_only_unmerged = min(claim_only, unmerged)
-        claim_only_merged = max(0, claim_only - claim_only_unmerged)
+        raw_co_unmerged = item.get("claim_only_unmerged_count")
+        raw_co_unknown = item.get("claim_only_unknown_count")
+        co_unmerged_in = unmerged if raw_co_unmerged is None else int(raw_co_unmerged or 0)
+        co_unknown_in = unknown if raw_co_unknown is None else int(raw_co_unknown or 0)
+        claim_only_unmerged = min(claim_only, max(0, co_unmerged_in))
+        rem = max(0, claim_only - claim_only_unmerged)
+        claim_only_unknown = min(rem, max(0, co_unknown_in))
+        claim_only_merged = max(0, rem - claim_only_unknown)
         rows = [
             {"category": "重合确认 (官方∩文本)", "count": overlap, "color": "#087A6B"},
             {"category": "仅官方绑定 (仅Closes)", "count": official_only, "color": "#175CD3"},
             {"category": "仅文本声称·已合并", "count": claim_only_merged, "color": "#D97706"},
-            {"category": "仅文本声称·未合并红警", "count": claim_only_unmerged, "color": "#DC2626"},
         ]
+        if claim_only_unknown > 0:
+            rows.append(
+                {
+                    "category": "仅文本声称·合并状态未知",
+                    "count": claim_only_unknown,
+                    "color": "#64748B",
+                }
+            )
+        rows.append(
+            {"category": "仅文本声称·未合并红警", "count": claim_only_unmerged, "color": "#DC2626"}
+        )
     else:
-        merged_or_unknown = max(0, claims - unmerged)
-        rows = [
-            {"category": "文本声称·已合并/未知", "count": merged_or_unknown, "color": "#D97706"},
-            {"category": "文本声称·未合并红警", "count": unmerged, "color": "#DC2626"},
-        ]
+        unmerged_clamped = min(claims, max(0, unmerged))
+        unknown_clamped = min(max(0, claims - unmerged_clamped), max(0, unknown))
+        merged_known = max(0, claims - unmerged_clamped - unknown_clamped)
+        rows = [{"category": "文本声称·已合并", "count": merged_known, "color": "#D97706"}]
+        if unknown_clamped > 0:
+            rows.append(
+                {"category": "文本声称·合并状态未知", "count": unknown_clamped, "color": "#64748B"}
+            )
+        rows.append(
+            {"category": "文本声称·未合并红警", "count": unmerged_clamped, "color": "#DC2626"}
+        )
     if not any(r["count"] for r in rows):
         return None
     y_order = [r["category"] for r in rows]

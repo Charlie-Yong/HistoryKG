@@ -1030,6 +1030,14 @@ class GraphToolbox:
             "official_closes_count": len(official), "claims_to_close_count": len(claims),
             "claim_only_count": len(claims - official) if has_data else None,
             "official_only_count": len(official - claims) if has_data else None,
+            "claim_only_unmerged_count": (
+                sum(statuses[pr].get("merged") is False for pr, _ in (claims - official))
+                if has_data else None
+            ),
+            "claim_only_unknown_count": (
+                sum(statuses[pr].get("merged") is None for pr, _ in (claims - official))
+                if has_data else None
+            ),
             "unmerged_claims_count": sum(statuses[pr].get("merged") is False for pr, _ in claims),
             "unknown_merge_count": sum(statuses[pr].get("merged") is None for pr, _ in claims),
             "official_closes": link_rows("Closes"), "claims_to_close": link_rows("ClaimsToClose"),
