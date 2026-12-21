@@ -2,6 +2,11 @@
 
 2026-12-12，基于 `0195e19`。第一轮检查在 Windows、Python 3.11.5、JDK 21、Neo4j Community 5.26 和 PostgreSQL 16.4 下进行。保留 v13 及更早的题单、首答、评分和计时。新版报告及答辩文件单独命名。
 
+## 2026-12-21 · 关闭审计未知状态修复与十二题公平入口对照（`equal-access-v1`）
+
+- **PR #13（`56cbe67b`）**：`_closure_audit` 新增 `claim_only_unmerged_count` / `claim_only_unknown_count`；`closure_audit_comparison_chart` 将未知合并状态单独拆为灰柱（`#64748B`），不再误计为「已合并」（现有 Blinker 演示数据维持 4 柱不变）；同步对齐两份仓内讲稿/随包说明与新版驾驶舱面板名。本地 `ruff`、六人名单隐私扫描与 `pytest`（331 通过、71 跳过）及合并后三项 CI（Governance / Collector / Windows rebuild）全部通过。
+- **公平入口十二题双盲对照（[实验详情](../evaluation/equal-access-v1/README.md) · [汇总 JSON](../evaluation/equal-access-v1/summary.json)）**：先经 `tools.check_evidence_parity` 验证 Blinker 54 段 GraphQL 原文哈希两边完全一致（专项测试 7/7 通过），锁定 12 道与 75 道历史题零重合的新题（最大二元 Jaccard `0.2556`，双仓 6+6，满分 36，SHA-256 `d90dacee…`）。以 `bailian/deepseek-v4.1-flash-1017`（`reasoning_effort="low"`，`max_steps=6`，`timeout=60s`）隔离实跑 24 份首答（24/24 `status=ok`、0 超时、24/24 严格隔离、合计 `1,386,653` tokens / `2.318345 元`），经两名独立盲评员逐点打分（69/72 完全一致 = **95.83%**，Cohen's κ = **0.8393**）并盲态仲裁 3 处分歧后解封：`kg_agent` **34.5/36（95.83%）** vs `text_agent` **28.5/36（79.17%）**（胜 3 / 平 8 / 负 1），节省 **16.7% Token** 与 **15.4% 费用**。关闭审计（`C1–C3`）与静态导入（`I1–I3`）全部打平（9/9），历史演化（`H1–H3`）净胜 **+6.5 分**（9.0 vs 2.5，其中 `H2` 重命名 3.0 vs 0.0 且快 5.0×），`F2` 因缺时间戳边界落后 0.5 分（2.0 vs 2.5）。
+
 ## 2026-12-21 · 前端直答可视化驾驶舱
 
 在 `feat/frontend-visual-cockpit`（基于 `b6bd04c`，`historykg/` 与 `tools/` 零改动）将工作台重构为直答总览卡 + 65%/35% 可视化驾驶舱 + 统一原文核验抽屉，并升级 0 费用探查五视角与 6 题单题胶囊回放，同步修复 6 项前端缺陷（路径/时间线独有证据丢弃与重号、`kg_agent` AST 源码引文错标 `[Git实证]`、缺口默认展开与 `dataset_coverage` 误计、`api.github.com/graphql` 盲盒标签与裸英文上下文、探查页决策状态筛选枚举错配、双仓导览按钮跨仓 `on_click` 状态异常）及密集 PR 合并时间图纵向错层。

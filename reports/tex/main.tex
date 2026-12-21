@@ -55,7 +55,7 @@
 \maketitle
 
 \begin{abstract}
-开源软件仓库的设计决策、代码补丁与版本归属分散在 Issue、Pull Request（PR）、代码评审、Git 历史与官方发布中。本文设计并实现了面向软件演化历史的可追溯知识图谱问答系统 \textbf{HistoryKG（v13）}。系统严格遵循零目标代码执行安全边界，依托只读 Git、Python \texttt{ast} 静态解析、REST 与只读 GraphQL 构建 \textbf{9 类实体、14 类有向关系与五级证据体系}（主仓 \texttt{pallets/itsdangerous} 含 4,067 实体 / 11,674 关系；零改代码迁移仓 \texttt{pallets-eco/blinker} 含 3,396 实体 / 5,958 关系与 5 条官方 \texttt{Closes}），并升级为由 5 个本地只读工具与便携 \texttt{git-evidence.jsonl} 驱动的图谱赋能多步查证引擎（KG-empowered Agent），结合 \texttt{evidence\_pool} 的 Unicode 区间复验与三档交互式 2D 工作台实现端到端可追溯问答。在同模型（\texttt{bailian/deepseek-v4.1-flash-1017}）双仓 8 题 Group G 五路对照中，严格可核验得分从纯大模型 \texttt{0.0/24}（5/8 题编造）、单轮文本 \texttt{3.5/24}、单轮图谱 \texttt{5.0/24}、多步文本 Agent \texttt{20.5/24} 跃升至图谱 Agent \textbf{24.0/24（100\%）}，相对多步文本提升 \textbf{+14.6\,pp}（胜 3 / 平 5 / 负 0）且反向节省 \textbf{22.3\%} Token；在 Stage 3 的 21 题配对消融中，图谱臂为 \textbf{55/57}（配对子集 285/285 条证据通过区间校验）、文本臂为 \textbf{52/57}（胜 2 / 平 19 / 负 0，其中 \texttt{D/A12} 为内容净胜，\texttt{F/F2} 为文本臂第 7 步超时，小样本不宣称统计显著性）。同时，\texttt{PROMPT\_V2} 将抽取精确率提升至 \texttt{66.7\%}（\texttt{orig30}）与 \texttt{75.0\%*}（\texttt{heldout20}）且自动化误报归零，四个抽取偏差案例的下游问答获 \texttt{8/8} 分；Neo4j 5.26 在 10× 克隆下取得 \textbf{7.80×} P50 检索提速，\texttt{T2→T3} 增量写入提速 \textbf{1.19×}，成品工作台在 1280×720 Headless Chrome 下通过在线、离线零调用（1.42\,s）与越仓秒拒（0.042\,s / 0.212\,s）验收。
+开源软件仓库的设计决策、代码补丁与版本归属分散在 Issue、Pull Request（PR）、代码评审、Git 历史与官方发布中。本文设计并实现了面向软件演化历史的可追溯知识图谱问答系统 \textbf{HistoryKG（v13）}。系统严格遵循零目标代码执行安全边界，依托只读 Git、Python \texttt{ast} 静态解析、REST 与只读 GraphQL 构建 \textbf{9 类实体、14 类有向关系与五级证据体系}（主仓 \texttt{pallets/itsdangerous} 含 4,067 实体 / 11,674 关系；零改代码迁移仓 \texttt{pallets-eco/blinker} 含 3,396 实体 / 5,958 关系与 5 条官方 \texttt{Closes}），并升级为由 5 个本地只读工具与便携 \texttt{git-evidence.jsonl} 驱动的图谱赋能多步查证引擎（KG-empowered Agent），结合 \texttt{evidence\_pool} 的 Unicode 区间复验与三档交互式 2D 工作台实现端到端可追溯问答。在同模型（\texttt{bailian/deepseek-v4.1-flash-1017}）双仓 8 题 Group G 五路对照中，严格可核验得分从纯大模型 \texttt{0.0/24}（5/8 题编造）、单轮文本 \texttt{3.5/24}、单轮图谱 \texttt{5.0/24}、多步文本 Agent \texttt{20.5/24} 跃升至图谱 Agent \textbf{24.0/24（100\%）}，相对多步文本提升 \textbf{+14.6\,pp}（胜 3 / 平 5 / 负 0）且反向节省 \textbf{22.3\%} Token；在拉平 GraphQL/Git 原文入口后新增的 12 题双盲公平对照（\texttt{equal-access-v1}，双评一致率 95.83\%、$\kappa{=}0.8393$）中，\texttt{kg\_agent} 获 \textbf{34.5/36}、\texttt{text\_agent} 获 \textbf{28.5/36}（胜 3 / 平 8 / 负 1，省 16.7\% Token 与 15.4\% 费用），关闭审计与静态导入全部打平（9/9），历史演化（删文件/重命名/版本区间）净胜 \textbf{+6.5} 分（9.0 vs 2.5）；在 Stage 3 的 21 题配对消融中，图谱臂为 \textbf{55/57}（配对子集 285/285 条证据通过区间校验）、文本臂为 \textbf{52/57}（胜 2 / 平 19 / 负 0，其中 \texttt{D/A12} 为内容净胜，\texttt{F/F2} 为文本臂第 7 步超时，小样本不宣称统计显著性）。同时，\texttt{PROMPT\_V2} 将抽取精确率提升至 \texttt{66.7\%}（\texttt{orig30}）与 \texttt{75.0\%*}（\texttt{heldout20}）且自动化误报归零，四个抽取偏差案例的下游问答获 \texttt{8/8} 分；Neo4j 5.26 在 10× 克隆下取得 \textbf{7.80×} P50 检索提速，\texttt{T2→T3} 增量写入提速 \textbf{1.19×}，成品工作台在 1280×720 Headless Chrome 下通过在线、离线零调用（1.42\,s）与越仓秒拒（0.042\,s / 0.212\,s）验收。
 \end{abstract}
 
 \section{引言}
@@ -234,7 +234,27 @@
 
 表~\ref{tab:fiveway} 清楚揭示了各范式的真实边界：闭卷 LLM 存在严重的编号幻觉（如 G2 将 \texttt{\#267/\#272/\#273} 编造为 \texttt{\#522/\#523/\#524}）；单轮检索在跨源聚合题上受限于单次窗口容量（3.5–5.0/24）；而当为纯文本配备多步检索（\texttt{text\_agent}）后，得分跃升至 20.5/24，但面对反向 AST 导入（G3）、已删除文件生命周期（G5）与官方 GraphQL \texttt{Closes} 审计（G7）时，文本 Agent 不得不反复试错翻页（平均 6 步），消耗更多 Token 却仍漏掉关键项。相比之下，\texttt{kg\_agent} 借助图谱关系导航将平均步数降至 5 步、节省 22.3\% Token，并在无报错无超时下拿满 24.0/24（诚实注记：受平台单题按调用明细计费影响，\texttt{kg\_agent} 账面费用 1.5824 元略高于 \texttt{text\_agent} 1.5437 元，主因 \texttt{G2} 单题缓存/上下文计费差异）。
 
-其中 G7 贡献 2/3.5 分的组间差距。原工具下两组发现 GraphQL 证据的难度不同，结果体现图谱与配套工具的综合收益。修订代码已提供共同的原文入口，尚未用它重测本表。
+其中 G7 贡献 2/3.5 分的组间差距。原工具下两组发现 GraphQL 证据的难度不同，结果体现图谱与配套工具的综合收益。为此，我们在拉平 GraphQL/Git 原文入口（\texttt{check\_evidence\_parity} 校验 Blinker 54 段原文哈希一致）后，新增 12 道与 75 道历史题零重合（最大二元 Jaccard 0.2556）的双仓公平对照实验 \textbf{\texttt{equal-access-v1}}（双仓 6+6，满分 36，24/24 \texttt{status=ok}、0 超时、合计 2.3183 元；两份独立盲评 69/72 一致 = \textbf{95.83\%}，Cohen's $\kappa{=}0.8393$，3 处分歧盲态逐字裁定）。表~\ref{tab:equalaccess} 显示，拉平入口后关闭审计（\texttt{C1–C3}）与静态导入（\texttt{I1–I3}）全部打平（各 9.0/9），直接印证旧版 G7 确受入口差异影响；而在需要跨提交/版本追溯的\textbf{历史演化（\texttt{H1–H3}）}上，\texttt{kg\_agent} 净胜 \textbf{+6.5 分}（9.0 vs 2.5，其中 \texttt{H2} 文件重命名 3.0 vs 0.0 且快 5.0×），整体节省 \textbf{16.7\% Token} 与 \textbf{15.4\% 费用}（单点题 \texttt{F2} 漏写时间戳落后 0.5 分）。
+
+\begin{table*}[htbp]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{L{2.4cm} r r r r r Y}
+\toprule
+\textbf{维度（\texttt{equal-access-v1}）} & \textbf{题数/满分} & \textbf{图谱臂} & \textbf{文本臂} & \textbf{胜/平/负} & \textbf{Token (图/文)} & \textbf{关键发现与诚实边界} \\
+\midrule
+导入依赖（\texttt{I1–I3}） & 3 / 9 & 9.0 & 9.0 & 0/3/0 & 190.8k / 236.2k & \texttt{I1} 图谱省 62\% Token（30.2k vs 79.8k） \\
+历史演化（\texttt{H1–H3}） & 3 / 9 & \textbf{9.0} & 2.5 & \textbf{3/0/0} & 333.1k / 392.2k & 删文件 3/2、重命名 3/0（快 5.0×）、区间 PR 3/0.5 \\
+关闭审计（\texttt{C1–C3}） & 3 / 9 & 9.0 & 9.0 & 0/3/0 & 71.0k / 77.3k & 入口拉平后全平，回应 G7 质疑 \\
+单点事实（\texttt{F1–F3}） & 3 / 9 & 7.5 & \textbf{8.0} & 0/2/1 & 35.2k / 50.7k & \texttt{F2} 图谱漏时间戳（2.0 vs 2.5） \\
+\midrule
+\textbf{总计（24 份首答）} & \textbf{12 / 36} & \textbf{34.5 (95.8\%)} & 28.5 (79.2\%) & \textbf{3/8/1} & \textbf{630.2k / 756.4k} & \textbf{-16.7\% Token / -15.4\% 费用}（1.06 vs 1.26 元）；中位 16.74\,s vs 15.12\,s \\
+\bottomrule
+\end{tabularx}
+\caption{拉平 GraphQL/Git 原文入口后的 12 题双盲公平对照（\texttt{equal-access-v1/summary.json}，0 超时，引文 87/87 与 74/74 全过）。小样本方向性结果，不外推为全局显著性。}
+\label{tab:equalaccess}
+\end{table*}
 
 我们进一步回溯图谱查证引擎在 \textbf{A–F} 六组题集上的诊断演进（图~\ref{fig:stage3} 与表~\ref{tab:stage3}）。Stage 2 首次多轮实现虽在 B/C 盲测取得进展，但在 A+D 17 题配对中以 39/45 负于文本臂 41.5/45（胜 1/平 13/负 3，中位 20.48\,s vs 9.57\,s），暴露了强制关系门槛导致 \texttt{B/B4} 空答、Release/Project 高扇出挤占、同号 Issue/PR 歧义、官方状态未直接分配 \texttt{passage\_id}、API 计数误判及 Git 回执缺失补丁首部六类工具接口缺陷。经过六项通用修正后，Stage 3 全批 62 份首答共获 \textbf{153.5/162}（中位 10.73\,s，186 次请求，2,343,978 tokens，3.0308 元，\textbf{593/593} 引文全通过 Unicode 校验，回归测试 280 通过 0 跳过）。
 
@@ -438,7 +458,7 @@ P6 参考与实验 & 待填报 & 待填报 & 独立参考与评审（测试隔�
 \textbf{v12.2}\newline (12-05 留档) & 前置 \texttt{expand.py} 与实名历史包 & 仓外历史实名留档，不与 v13 混算 \\
 \textbf{Stage 2}\newline (\texttt{361c2c65}) & 首次多轮 54 首答（A+D 17 题 39/45 vs 41.5/45） & 暴露 6 类接口缺陷；3.93 元独立记账 \\
 \textbf{Stage 3 / v13}\newline (\texttt{7394335d}) & 62 首答（21 题 55/57 vs 52/57）、Group G 24.0/24、Action 2、287 通过 & 当前主线：3.03 元 (S3) + 3.82 元 (A2) + 0.38 元 (5路) 各自独立 \\
-\textbf{12 月 21 日}\newline (前端驾驶舱) & 直答卡 + 统一抽屉 + 五视角可视化 + 6 项展示 Bug 修复 & 隔离实库 \textbf{400 通过、0 跳过}；后端与实验零改动 \\
+\textbf{12 月 21 日}\newline (PR \#12–\#14) & 前端驾驶舱 + 关闭审计未知状态修正（PR \#13） + \texttt{equal-access-v1}（34.5 vs 28.5/36） & 24/24 隔离首答（2.32 元），双评 $\kappa{=}0.8393$；驾驶舱全检 400 通过；严格不跨批混算 \\
 \bottomrule
 \end{tabularx}
 \caption{HistoryKG 各冻结版本基线隔离与收据追溯总表。}
