@@ -1795,3 +1795,57 @@ def test_pr_merge_timeline_stacks_dense_cluster_without_collision():
     assert len(set(april_lanes)) == 6
 
 
+def test_closure_audit_comparison_chart_preserves_unknown_merge_status():
+    """Missing PR merge status must never be misclassified as merged."""
+    from app.visuals import closure_audit_comparison_chart
+
+    # 1. Existing Blinker dataset (unknown=0) keeps the 4-bar layout unchanged.
+    blinker_rows = closure_audit_comparison_chart({
+        "has_closure_data": True,
+        "official_closes_count": 5,
+        "claims_to_close_count": 5,
+        "claim_only_count": 1,
+        "official_only_count": 1,
+        "unmerged_claims_count": 1,
+        "unknown_merge_count": 0,
+        "claim_only_unmerged_count": 1,
+        "claim_only_unknown_count": 0,
+    }).to_dict()["data"]["values"]
+    assert {r["category"]: r["count"] for r in blinker_rows} == {
+        "重合确认 (官方∩文本)": 4,
+        "仅官方绑定 (仅Closes)": 1,
+        "仅文本声称·已合并": 0,
+        "仅文本声称·未合并红警": 1,
+    }
+
+    # 2. Simulated removal of PR #57 merge status record (has_data=True).
+    unknown_rows = closure_audit_comparison_chart({
+        "has_closure_data": True,
+        "official_closes_count": 5,
+        "claims_to_close_count": 5,
+        "claim_only_count": 1,
+        "official_only_count": 1,
+        "unmerged_claims_count": 0,
+        "unknown_merge_count": 1,
+    }).to_dict()["data"]["values"]
+    unknown_map = {r["category"]: r["count"] for r in unknown_rows}
+    assert unknown_map["仅文本声称·已合并"] == 0
+    assert unknown_map["仅文本声称·合并状态未知"] == 1
+    assert unknown_map["仅文本声称·未合并红警"] == 0
+
+    # 3. No official closure data + unknown merge status.
+    no_data_rows = closure_audit_comparison_chart({
+        "has_closure_data": False,
+        "official_closes_count": 0,
+        "claims_to_close_count": 3,
+        "unmerged_claims_count": 1,
+        "unknown_merge_count": 1,
+    }).to_dict()["data"]["values"]
+    assert {r["category"]: r["count"] for r in no_data_rows} == {
+        "文本声称·已合并": 1,
+        "文本声称·合并状态未知": 1,
+        "文本声称·未合并红警": 1,
+    }
+
+
+
