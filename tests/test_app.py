@@ -106,6 +106,13 @@ def agent_result():
     return value
 
 
+def _bidi_payload(page, component_name: str) -> dict:
+    for item in page.get("bidi_component"):
+        if item.proto.component_name == component_name:
+            return json.loads(item.proto.json)
+    raise AssertionError(f"Missing bidi_component {component_name!r}")
+
+
 def observed(job):
     test = AppTest.from_file(APP)
     test.session_state["job_id"] = job["job_id"]
@@ -219,7 +226,9 @@ def test_evidence_mode_displays_originals_as_lookup_results(tmp_path, monkeypatc
         ask.assert_called_once_with(
             JOB["dataset_id"], question, "search", answer_mode="evidence_only",
         )
-        assert any(item.value == "原文查证" for item in page.subheader)
+        ans = _bidi_payload(page, "historykg_direct_answer_v2")
+        assert ans["title"] == "图谱直出摘要（零模型调用）"
+        assert any("原文查证抽屉" in item.value for item in page.markdown)
         assert any(item.value == EVIDENCE["quote"] for item in page.code)
         assert any("创建" in item.value and "#364" in item.value for item in page.markdown)
         assert not any("创建" in item.value and "#230" in item.value for item in page.markdown)
@@ -300,12 +309,14 @@ def test_query_states_all_claims_and_evidence(status, message):
         ask.assert_called_once_with(
             "toy_v1", "开发示例问题", "search", answer_mode="kg_agent"
         )
-        rendered = "\n".join(x.value for x in test.markdown)
         notices = [x.value for category in [test.success, test.info, test.warning, test.error]
                    for x in category]
         assert message in notices
+        ans = _bidi_payload(test, "historykg_direct_answer_v2")
         if status == "ok":
-            assert rendered.index("合成结论一") < rendered.index("合成结论二")
+            texts = [b["text"] for b in ans["bullets"]]
+            assert texts == ["合成结论一", "合成结论二"]
+            assert [c["num"] for c in ans["bullets"][0]["citations"]] == [1]
         assert any(x.value == "toy evidence" for x in test.code)
         assert any("toy_v1" in x.value for x in test.caption)
         test.run()
@@ -354,10 +365,20 @@ def test_replay_citations_target_their_own_response(tmp_path, monkeypatch):
     monkeypatch.setenv("HISTORYKG_REPLAY_FILE", str(replay))
     test = AppTest.from_file(APP).run()
     assert not test.exception
-    rendered = "\n".join(x.value for x in test.markdown)
-    anchors = re.findall(r'<a id="([^"]+)">', rendered)
-    assert len(anchors) == len(set(anchors)) == 2
-    assert all(f"](#{anchor})" in rendered for anchor in anchors)
+    rendered_first = "\n".join(x.value for x in test.markdown)
+    anchors_first = re.findall(r'<a id="([^"]+)">', rendered_first)
+    assert len(anchors_first) == 1
+    assert "开发示例问题" in rendered_first and "另一个开发示例问题" not in rendered_first
+
+    # Switch top capsule to case 2; anchor changes cleanly and only case 2 renders.
+    test.session_state["replay-case-selector"] = 1
+    test.run()
+    assert not test.exception
+    rendered_second = "\n".join(x.value for x in test.markdown)
+    anchors_second = re.findall(r'<a id="([^"]+)">', rendered_second)
+    assert len(anchors_second) == 1
+    assert anchors_first[0] != anchors_second[0]
+    assert "另一个开发示例问题" in rendered_second
 
 
 def test_chain_edge_direction_comes_from_fact_not_traversal():
@@ -446,8 +467,9 @@ def test_agent_telemetry_trace_badges_and_relation_graph():
         assert metrics["新增模型调用"] == "3 次"
         labels = [item.label for item in page.expander]
         assert any("查证轨迹 · 3 步 / 2 轮工具" in label for label in labels)
-        assert any("展开证据 1 · [官方API]" in label for label in labels)
+        assert not any(label.startswith("展开证据 ") for label in labels)
         rendered = "\n".join(item.value for item in page.markdown)
+        assert "官方API" in rendered and "证据 1 ·" in rendered
         assert "先查打包配置迁移的 PR 与文件变化" in rendered
         assert "`搜索候选`" in rendered and "`search_graph`" in rendered
         assert "`核验 Git 版本与补丁`" in rendered and "`check_git_evidence`" in rendered
@@ -485,7 +507,7 @@ def test_evidence_only_shows_zero_model_calls_and_lookup_evidence():
         assert metrics["当前模式"][0] == "只查证据（可离线）"
         assert metrics["新增模型调用"] == ("0 次模型调用", "离线严格零调用")
         assert any("0 次模型调用" in item.value for item in page.caption)
-        assert any("[文本声称]" in item.label for item in page.expander)
+        assert any("文本声称" in item.value for item in page.markdown)
         assert any(item.value == EVIDENCE["quote"] for item in page.code)
         assert not any("超出冻结仓库范围" in item.value for item in page.warning)
 
@@ -545,8 +567,10 @@ def test_external_project_refusal_is_explicit_and_not_guessed():
         assert not page.exception
         warnings = "\n".join(item.value for item in page.warning)
         assert "超出冻结仓库范围" in warnings
-        assert "只覆盖 pallets/itsdangerous" in warnings
-        assert not any("合成结论" in item.value for item in page.markdown)
+        assert f"只覆盖 {JOB['repo']}" in warnings
+        assert "只覆盖 pallets/itsdangerous" not in warnings
+        ans = _bidi_payload(page, "historykg_direct_answer_v2")
+        assert not ans["bullets"]
         metrics = {item.label: item.value for item in page.metric}
         assert metrics["新增模型调用"] == "0 次"
 
@@ -930,3 +954,844 @@ def test_multi_dataset_demo_switcher_handles_blinker_and_itsdangerous(tmp_path, 
     assert not page.exception
     assert any(s.value == "pallets-eco/blinker" for s in page.subheader)
     assert any(b.label == "官方 Closes 审计" for b in page.button)
+
+
+
+def test_bug1_unified_evidence_catalog_answer_first_and_no_dropped_items():
+    from app.visuals import build_evidence_catalog
+
+    # Simulate legacy replay where 50 path evidence items precede the single claim citation.
+    path_evs = [
+        {**EVIDENCE, "evidence_id": f"path-ev-{i}", "quote": f"path quote {i}"}
+        for i in range(50)
+    ]
+    claim_ev = {**EVIDENCE, "evidence_id": "claim-ev", "quote": "real answer quote"}
+    git_ev = {**EVIDENCE, "evidence_id": "git-ev", "quote": "diff --git a/x.py b/x.py"}
+    tl_ev = {**EVIDENCE, "evidence_id": "tl-ev", "quote": "timeline quote"}
+    response = {
+        **result(),
+        "claims": [{"text": "答案结论", "evidence_ids": ["claim-ev"]}],
+        "evidence": [*path_evs, claim_ev, git_ev, tl_ev, claim_ev],  # duplicate claim_ev
+        "git_checks": [{"evidence_id": "git-ev", "summary": "Git 核验"}],
+        "timeline": [{
+            "id": "t1", "occurred_at": "2026-01-01T00:00:00Z", "type": "MergedAs",
+            "from_id": "p1", "to_id": "c1", "evidence_ids": ["tl-ev"],
+        }],
+        "paths": [{
+            "entity_ids": ["p1", "c1"], "relation_ids": ["r1"], "evidence_ids": ["path-ev-0"],
+            "entities": [], "relations": [],
+        }],
+    }
+    cat = build_evidence_catalog(response)
+    assert len(cat["catalog"]) == 53  # deduplicated, zero dropped
+    assert cat["evidence_index"]["claim-ev"] == 1  # answer starts at [1], never [51]
+    assert cat["evidence_index"]["git-ev"] == 2
+    assert cat["evidence_index"]["tl-ev"] == 3
+    assert cat["evidence_index"]["path-ev-0"] == 4
+
+
+def test_bug2_kg_agent_ast_code_citations_match_graph_ast_tier():
+    from app.visuals import evidence_badge_text, evidence_levels, relation_evidence_levels
+
+    subgraph = {
+        "nodes": [
+            {"id": "f1", "ref": "File:src/pkg/signer.py", "type": "File", "label": "signer.py"},
+            {"id": "f2", "ref": "File:src/pkg/exc.py", "type": "File", "label": "exc.py"},
+        ],
+        "edges": [{
+            "from": "File:src/pkg/signer.py",
+            "to": "File:src/pkg/exc.py",
+            "type": "Imports",
+            "trust_tier": "AST静态",
+        }],
+    }
+    code_ev = {
+        **EVIDENCE,
+        "evidence_id": "ev-ast-code",
+        "source_kind": "code",
+        "url": "https://github.com/example/pkg/blob/abcdef123456/src/pkg/signer.py",
+        "quote": "from .exc import BadSignature",
+    }
+    levels = relation_evidence_levels([], subgraph=subgraph, evidence=[code_ev])
+    assert levels["ev-ast-code"] == {"AST静态"}
+    assert evidence_levels(code_ev, levels) == ("AST静态",)
+    assert evidence_badge_text(code_ev, levels) == "[AST静态]"
+
+    # Explorer `evidence_role="Imports"` passages also receive `[AST静态]` cleanly.
+    explorer_passage = {**code_ev, "evidence_id": "exp-imp", "evidence_role": "Imports"}
+    assert evidence_levels(explorer_passage) == ("AST静态",)
+
+
+def test_bug3_gaps_count_summed_translated_and_substantive_caveats_surfaced():
+    response = result()
+    response["gaps"] = [
+        "本轮未读取全部测试文件的逐字原文，仅列已核验项。",
+        {
+            "reason": "dataset_coverage",
+            "count": 8346,
+            "message": "冻结采集和建图缺口详见该数据集 manifest.json",
+        },
+    ]
+    with patch("app.backend.get", return_value=JOB), \
+         patch("app.backend.ask", return_value=response):
+        page = observed(JOB).run()
+        page.text_input[1].set_value("测试缺口分层")
+        next(b for b in page.button if b.label == "查询").click().run()
+        assert not page.exception
+
+        # Substantive string caveat appears right inside top Direct Answer card.
+        ans = _bidi_payload(page, "historykg_direct_answer_v2")
+        assert any("未读取全部测试文件" in c for c in ans["caveats"])
+
+        # Dataset-level dict gap is collapsed at bottom with translated Chinese label & 8,346 sum.
+        gap_exp = next(e for e in page.expander if "全仓冻结覆盖缺口" in e.label)
+        assert "8,346 项" in gap_exp.label
+        assert gap_exp.proto.expanded is False
+        md_text = "\n".join(m.value for m in page.markdown)
+        assert "冻结数据集采集与建图覆盖缺口：8,346 项" in md_text
+        assert "dataset_coverage：1 项" not in md_text
+
+
+def test_bug4_source_ref_labels_and_context_note_translation():
+    from app.visuals import evidence_card_label, format_context_note, source_ref_label
+
+    graphql_quote = json.dumps({
+        "__typename": "Issue",
+        "closed": True,
+        "closedByPullRequestsReferences": {
+            "nodes": [{"__typename": "PullRequest", "number": 41, "merged": True}]
+        },
+        "number": 46,
+    }, indent=2)
+    gql_item = {
+        "url": "https://api.github.com/graphql",
+        "source_kind": "api_response",
+        "quote": graphql_quote,
+        "context_note": "api_response",
+    }
+    assert source_ref_label(gql_item) == "Issue #46 ← PR #41 · GraphQL"
+    assert "Issue #46 ← PR #41" in evidence_card_label(gql_item)
+    assert format_context_note(gql_item) == ""  # redundant raw kind suppressed
+
+    html_rel = {"url": "https://github.com/pallets/itsdangerous/releases/tag/2.2.0"}
+    assert source_ref_label(html_rel) == "Release 2.2.0"
+
+    api_rel = {
+        "url": "https://api.github.com/repos/pallets/itsdangerous/releases",
+        "quote": '"tag_name": "2.1.2"',
+    }
+    assert source_ref_label(api_rel) == "Release 2.1.2"
+
+    git_item = {
+        "url": "https://github.com/pallets/itsdangerous",
+        "source_kind": "git_output",
+        "quote": "变更文件清单（git diff --name-status）\nM\tsrc/a.py",
+        "context_note": "git_output",
+    }
+    assert source_ref_label(git_item) == "Git 变更文件清单"
+    assert format_context_note(git_item) == ""
+
+    code_item = {"source_kind": "code", "context_note": "code"}
+    assert format_context_note(code_item) == ""
+    titled_item = {"source_kind": "pr_body", "context_note": "Add connect_via_multiple"}
+    assert format_context_note(titled_item) == "Add connect_via_multiple"
+
+
+def test_evidence_only_deterministic_summary_distinguishes_five_levels():
+    from app.graph_canvas import normalize_subgraph
+    from app.visuals import (
+        build_direct_answer_summary,
+        build_evidence_catalog,
+        relation_evidence_levels,
+    )
+
+    resp = {
+        **result(claims=[]),
+        "query": {"question": "审计关闭与合并关系", "filters": {"answer_mode": "evidence_only"}},
+        "graph_subgraph": {
+            "nodes": [
+                {"id": "p1", "ref": "PR#141", "type": "PullRequest", "label": "PR#141"},
+                {"id": "i1", "ref": "Issue#128", "type": "Issue", "label": "Issue#128"},
+                {"id": "p2", "ref": "PR#57", "type": "PullRequest", "label": "PR#57"},
+                {"id": "i2", "ref": "Issue#56", "type": "Issue", "label": "Issue#56"},
+                {"id": "c1", "ref": "Commit:abcdef1234567890", "type": "Commit", "label": "abcdef"},
+                {"id": "r1", "ref": "Release:1.9.0", "type": "Release", "label": "1.9.0"},
+            ],
+            "edges": [
+                {"from": "PR#141", "to": "Issue#128", "type": "Closes", "trust_tier": "官方API"},
+                {"from": "PR#57", "to": "Issue#56", "type": "ClaimsToClose",
+                 "trust_tier": "文本声称"},
+                {"from": "PR#141", "to": "Commit:abcdef1234567890", "type": "MergedAs",
+                 "trust_tier": "官方API"},
+                {"from": "Commit:abcdef1234567890", "to": "Release:1.9.0", "type": "ReachableIn",
+                 "trust_tier": "Git实证"},
+            ],
+        },
+        "lookup_evidence_ids": [EVIDENCE["evidence_id"]],
+    }
+    sg = normalize_subgraph(resp["graph_subgraph"])
+    cat = build_evidence_catalog(resp)
+    rel_lv = relation_evidence_levels([], subgraph=sg, evidence=cat["catalog"])
+    summary = build_direct_answer_summary(resp, sg, cat, rel_lv, evidence_only=True)
+    assert summary["title"] == "图谱直出摘要（零模型调用）"
+    joined = "\n".join(b["text"] for b in summary["bullets"])
+    assert "官方 API 确认关闭（Closes）" in joined
+    assert "正文文本声称关闭（ClaimsToClose，不等同于官方确认或已合并）" in joined
+    assert "官方合并提交（MergedAs）" in joined
+    assert "正式版标签可达（ReachableIn）" in joined
+
+
+def test_graph_layout_inference_projector_mode_and_simultaneous_timeline():
+    from app.graph_canvas import infer_default_layout, normalize_subgraph, render_graph_html
+
+    ast_sg = normalize_subgraph({
+        "nodes": [
+            {"id": "a", "ref": "File:src/pkg/signer.py", "type": "File", "label": "signer.py"},
+            {"id": "b", "ref": "File:src/pkg/exc.py", "type": "File", "label": "exc.py"},
+            {"id": "c", "ref": "File:tests/test_signer.py", "type": "File",
+             "label": "test_signer.py"},
+        ],
+        "edges": [
+            {"from": "File:src/pkg/signer.py", "to": "File:src/pkg/exc.py", "type": "Imports"},
+            {"from": "File:tests/test_signer.py", "to": "File:src/pkg/signer.py",
+             "type": "Imports"},
+        ],
+    })
+    assert infer_default_layout(ast_sg, focus_ref="File:src/pkg/signer.py") == "ast_flow"
+
+    audit_sg = normalize_subgraph({
+        "nodes": [
+            {"id": "p", "ref": "PR#57", "type": "PullRequest", "label": "PR#57"},
+            {"id": "i", "ref": "Issue#56", "type": "Issue", "label": "Issue#56"},
+        ],
+        "edges": [
+            {"from": "PR#57", "to": "Issue#56", "type": "ClaimsToClose"},
+            {"from": "PR#57", "to": "Issue#56", "type": "Closes"},
+        ],
+    })
+    assert infer_default_layout(audit_sg) == "force"
+
+    swim_sg = normalize_subgraph({
+        "nodes": [
+            {"id": "p", "ref": "PR#1", "type": "PullRequest", "label": "PR#1"},
+            {"id": "c", "ref": "Commit:1234567890abcdef", "type": "Commit", "label": "12345678"},
+            {"id": "r", "ref": "Release:2.0.0", "type": "Release", "label": "2.0.0"},
+        ],
+        "edges": [
+            {"from": "PR#1", "to": "Commit:1234567890abcdef", "type": "MergedAs"},
+            {"from": "Commit:1234567890abcdef", "to": "Release:2.0.0", "type": "ReachableIn"},
+        ],
+    })
+    assert infer_default_layout(swim_sg) == "swimlane"
+
+    html = render_graph_html(ast_sg, title="AST Flow")
+    assert "paint-order: stroke" in html
+    assert "requestFullscreen" in html
+    assert "三栏流图" in html and "语义泳道" in html and "邻接矩阵" in html
+
+    # Projector mode hides diagnostic JSON and passes projector_mode=True to v2 components;
+    # Graph + Timeline render together in tabs (not buried in an expander).
+    resp = agent_result()
+    resp["timeline"] = [{
+        "id": "tl1", "occurred_at": "2026-10-30T00:00:00Z", "type": "MergedAs",
+        "from_id": "pr326", "to_id": "commit326", "evidence_ids": [EVIDENCE["evidence_id"]],
+    }]
+    with patch("app.backend.get", return_value=JOB), \
+         patch("app.backend.ask", return_value=resp):
+        page = observed(JOB).run()
+        page.text_input[1].set_value("图谱与时间线协同")
+        next(b for b in page.button if b.label == "查询").click().run()
+        assert not page.exception
+        assert any("本次查询详情" == e.label for e in page.expander)
+        assert not any(e.label == "查看关联路径" for e in page.expander)
+        assert _bidi_payload(page, "historykg_graph_cockpit_v2")["projector_mode"] is False
+
+        # Enable Classroom Projector Mode.
+        page.session_state["projector-mode"] = True
+        page.run()
+        assert not page.exception
+        assert not any("本次查询详情" == e.label for e in page.expander)
+        assert _bidi_payload(page, "historykg_direct_answer_v2")["projector_mode"] is True
+        assert _bidi_payload(page, "historykg_graph_cockpit_v2")["projector_mode"] is True
+
+
+def test_all_five_explorer_views_visuals_and_bug5_decision_filter(tmp_path, monkeypatch):
+    from app.explorer import _cached_explore
+
+    _cached_explore.clear()
+    manifest = {
+        "dataset_id": "ds-exp5", "repo": "pallets/itsdangerous",
+        "profile_version": "full_history_v1", "sources": ["one"],
+        "retrieved_at": "2026-11-16T06:31:18Z",
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setenv("HISTORYKG_DEMO_DATASET_DIR", str(tmp_path))
+    monkeypatch.delenv("HISTORYKG_EXTRA_DATASET_DIRS", raising=False)
+    monkeypatch.delenv("HISTORYKG_REPLAY_FILE", raising=False)
+
+    code_passage = {
+        **EVIDENCE,
+        "evidence_id": "p-imp",
+        "source_kind": "code",
+        "evidence_role": "Imports",
+        "url": "https://github.com/pallets/itsdangerous/blob/abc/src/itsdangerous/signer.py",
+        "quote": "from .exc import BadSignature",
+    }
+    dev_passage = {
+        **EVIDENCE,
+        "evidence_id": "p-dev",
+        "source_kind": "api_response",
+        "url": "https://api.github.com/repos/pallets/itsdangerous/pulls/372",
+        "quote": '"merged": true',
+    }
+    decision_patterns: list[str | None] = []
+
+    def fake_explore(dataset_id, *, entity_ref=None, scope=None, pattern=None, **_kwargs):
+        if scope == "releases":
+            return {
+                "dataset_id": dataset_id, "repo": "pallets/itsdangerous", "mode": "inventory",
+                "result": {
+                    "items": [
+                        {"kind": "release", "tag_name": "2.2.0",
+                         "published_at": "2024-04-16T21:46:38Z", "prerelease": False},
+                        {"kind": "release", "tag_name": "2.1.2",
+                         "published_at": "2022-03-24T17:19:46Z", "prerelease": False},
+                    ],
+                },
+            }
+        if scope == "decisions":
+            decision_patterns.append(pattern)
+            return {
+                "dataset_id": dataset_id, "repo": "pallets/itsdangerous", "mode": "inventory",
+                "result": {
+                    "total": 1,
+                    "items": [{
+                        "ref": "Decision:d1", "status": "accepted",
+                        "statement": "移除 simplejson 依赖", "linked_refs": ["Issue#146"],
+                    }],
+                },
+            }
+        if entity_ref and entity_ref.startswith("Release:"):
+            return {
+                "dataset_id": dataset_id, "repo": "pallets/itsdangerous", "mode": "aggregate",
+                "item": {
+                    "entity": entity_ref, "delta_since": "Release:2.1.2",
+                    "delta_commit_count": 14, "reachable_commit_count": 200,
+                    "total_pull_requests": 2, "next_offset": None,
+                    "pr_index": ["PR#372: Drop Python 3.7", "PR#326: Migrate to pyproject"],
+                    "pull_requests": [
+                        {"ref": "PR#372", "title": "Drop Python 3.7",
+                         "merged_at": "2024-04-01T10:00:00Z", "changed_files": ["pyproject.toml"]},
+                    ],
+                    "file_counts": [{"path": "pyproject.toml", "count": 4}],
+                    "decisions": [{"status": "accepted", "statement": "使用 flit_core",
+                                   "linked_ref": "PR#326"}],
+                    "graph_nodes": [
+                        {"id": "r1", "ref": "Release:2.2.0", "type": "Release", "label": "2.2.0"},
+                        {"id": "p1", "ref": "PR#372", "type": "PullRequest", "label": "PR#372"},
+                    ],
+                    "graph_edges": [
+                        {"from": "PR#372", "to": "Release:2.2.0", "type": "ReachableIn",
+                         "trust_tier": "Git实证"},
+                    ],
+                    "passages": [dev_passage],
+                },
+            }
+        if entity_ref and entity_ref.startswith("File:"):
+            return {
+                "dataset_id": dataset_id, "repo": "pallets/itsdangerous", "mode": "aggregate",
+                "item": {
+                    "entity": entity_ref, "total_pull_requests": 1, "next_offset": None,
+                    "imports_files": ["src/itsdangerous/exc.py"],
+                    "imported_by_files": [
+                        "src/itsdangerous/serializer.py",
+                        "tests/test_itsdangerous/test_signer.py",
+                    ],
+                    "defined_functions": [{"qualified_name": "Signer.sign", "name": "sign"}],
+                    "pull_requests": [{"ref": "PR#372", "title": "Update signer",
+                                       "merged_at": "2024-04-01T10:00:00Z"}],
+                    "decisions": [],
+                    "graph_nodes": [
+                        {"id": "f0", "ref": entity_ref, "type": "File", "label": "signer.py"},
+                        {"id": "f1", "ref": "File:src/itsdangerous/exc.py", "type": "File",
+                         "label": "exc.py"},
+                        {"id": "f2", "ref": "File:tests/test_itsdangerous/test_signer.py",
+                         "type": "File", "label": "test_signer.py"},
+                    ],
+                    "graph_edges": [
+                        {"from": entity_ref, "to": "File:src/itsdangerous/exc.py",
+                         "type": "Imports", "trust_tier": "AST静态"},
+                        {"from": "File:tests/test_itsdangerous/test_signer.py", "to": entity_ref,
+                         "type": "Imports", "trust_tier": "AST静态"},
+                    ],
+                    "passages": [code_passage],
+                },
+            }
+        if entity_ref and entity_ref.startswith("Developer:"):
+            return {
+                "dataset_id": dataset_id, "repo": "pallets/itsdangerous", "mode": "aggregate",
+                "item": {
+                    "entity": entity_ref, "total_pull_requests": 1, "next_offset": None,
+                    "pull_requests": [{
+                        "ref": "PR#372", "title": "Update signer",
+                        "role": "author+merger", "merged_at": "2024-04-01T10:00:00Z",
+                    }],
+                    "top_files": [{"path": "src/itsdangerous/signer.py", "count": 5}],
+                    "decisions": [{"status": "accepted", "statement": "放弃 Python 3.7",
+                                   "linked_ref": "PR#372"}],
+                    "graph_nodes": [
+                        {"id": "d1", "ref": entity_ref, "type": "Developer", "label": "davidism"},
+                        {"id": "p1", "ref": "PR#372", "type": "PullRequest", "label": "PR#372"},
+                    ],
+                    "graph_edges": [
+                        {"from": entity_ref, "to": "PR#372", "type": "Authored",
+                         "trust_tier": "官方API"},
+                    ],
+                    "passages": [dev_passage],
+                },
+            }
+        return {
+            "dataset_id": dataset_id, "repo": "pallets/itsdangerous", "mode": "overview",
+            "retrieved_at": "2026-11-16T06:31:18Z",
+            "entity_counts": {"PullRequest": 80, "Issue": 60, "File": 25},
+            "relation_counts": {"MergedAs": 70, "Imports": 15, "Touches": 120},
+            "official_releases": ["2.2.0", "2.1.2"],
+            "decision_status_counts": {"accepted": 10, "rejected": 3, "proposed": 2},
+            "top_developers": [{"login": "davidism", "pr_events": 42}],
+            "sample_files": ["src/itsdangerous/signer.py"],
+        }
+
+    with patch("app.backend.explore", side_effect=fake_explore):
+        page = AppTest.from_file(APP).run()
+        page.session_state["ds-exp5-workspace-mode"] = "交互图谱探查（0 费用）"
+        page.run()
+        assert not page.exception
+        # View 1: Overview uses HTML horizontal progress bars (not st.table) & release timeline.
+        assert not page.table
+        assert any("@davidism" in m.value for m in page.markdown)
+
+        # View 3: Release Delta renders graph cockpit + pr_index + hotspot chart.
+        page.session_state["ds-exp5-explorer-section"] = "版本增量总账"
+        page.run()
+        assert not page.exception
+        assert _bidi_payload(page, "historykg_graph_cockpit_v2")["default_layout"] == "swimlane"
+        assert any("PR#326: Migrate to pyproject" in m.value for m in page.markdown)
+
+        # View 4: File AST uses ast_flow + AST静态 badge on Imports passage (no file st.code wall).
+        page.session_state["ds-exp5-explorer-section"] = "文件 AST 与演化"
+        page.run()
+        assert not page.exception
+        assert _bidi_payload(page, "historykg_graph_cockpit_v2")["default_layout"] == "ast_flow"
+        assert any("AST静态" in m.value for m in page.markdown)
+        assert not any(c.value == "src/itsdangerous/exc.py" for c in page.code)
+
+        # View 5: Developers & Decisions exposes real statuses (`accepted`/`rejected`/`proposed`)
+        # and displays previously discarded developer PR roles, decisions, and passages.
+        page.session_state["ds-exp5-explorer-section"] = "开发者与决策"
+        page.run()
+        assert not page.exception
+        status_box = next(s for s in page.selectbox if s.label == "状态筛选")
+        assert set(status_box.options) >= {
+            "全部状态", "已采纳 (accepted)", "已否决 (rejected)", "提议中 (proposed)",
+        }
+        status_box.set_value("accepted").run()
+        assert not page.exception
+        assert "accepted" in decision_patterns
+        md_all = "\n".join(m.value for m in page.markdown)
+        assert "放弃 Python 3.7" in md_all and "移除 simplejson 依赖" in md_all
+        assert any(c.value == '"merged": true' for c in page.code)
+
+
+def test_real_local_replay_and_cached_queries_when_available(monkeypatch):
+    local_dir = ROOT.parent / "local"
+    replay_file = local_dir / "itsdangerous-replay.json"
+    if not replay_file.is_file():
+        pytest.skip("Local frozen replay not present in this checkout")
+
+    monkeypatch.setenv("HISTORYKG_REPLAY_FILE", str(replay_file))
+    page = AppTest.from_file(APP, default_timeout=20).run()
+    assert not page.exception
+    ans0 = _bidi_payload(page, "historykg_direct_answer_v2")
+    assert ans0["bullets"]
+    assert ans0["bullets"][0]["citations"][0]["num"] == 1  # answer-first, never 51
+
+    # Switch replay capsule to case 3 and verify clean render.
+    page.session_state["replay-case-selector"] = 2
+    page.run()
+    assert not page.exception
+    ans2 = _bidi_payload(page, "historykg_direct_answer_v2")
+    assert ans2["bullets"][0]["citations"][0]["num"] == 1
+
+    # Smoke-check available cached kg_agent query payloads without hardcoding machine paths.
+    queries_dir = local_dir / "cache" / "queries"
+    if queries_dir.is_dir():
+        monkeypatch.delenv("HISTORYKG_REPLAY_FILE", raising=False)
+        checked = 0
+        for result_path in sorted(queries_dir.glob("*/result.json")):
+            payload = json.loads(result_path.read_text(encoding="utf-8"))
+            if payload.get("query_mode") != "kg_agent" or not payload.get("claims"):
+                continue
+            with patch("app.backend.get", return_value=JOB), \
+                 patch("app.backend.ask", return_value=payload):
+                t = observed(JOB).run()
+                t.text_input[1].set_value(payload["query"]["question"])
+                next(b for b in t.button if b.label == "查询").click().run()
+                assert not t.exception
+                # Ensure no raw English context_note tokens leak into visible captions.
+                for cap in t.caption:
+                    assert not any(
+                        tok in cap.value
+                        for tok in ("上下文：api_response", "上下文：git_output", "上下文：code")
+                    )
+            checked += 1
+            if checked >= 4:
+                break
+        assert checked >= 1
+
+
+def test_bidirectional_cite_and_graph_selection_sync_drawer():
+    ev1 = {**EVIDENCE, "evidence_id": "ev-1", "quote": "first verbatim quote",
+           "url": "https://api.github.com/repos/example/toy/pulls/10",
+           "source_kind": "api_response"}
+    ev2 = {**EVIDENCE, "evidence_id": "ev-2", "quote": "second verbatim quote",
+           "url": "https://github.com/example/toy/blob/abc/src/mod.py",
+           "source_kind": "code"}
+    resp = {
+        **result(),
+        "claims": [
+            {"text": "结论一", "evidence_ids": ["ev-1"]},
+            {"text": "结论二", "evidence_ids": ["ev-2"]},
+        ],
+        "evidence": [ev1, ev2],
+        "graph_subgraph": {
+            "nodes": [
+                {"id": "p10", "ref": "PR#10", "type": "PullRequest", "label": "PR#10"},
+                {"id": "f1", "ref": "File:src/mod.py", "type": "File", "label": "src/mod.py"},
+            ],
+            "edges": [
+                {"from": "PR#10", "to": "File:src/mod.py", "type": "Touches",
+                 "trust_tier": "Git实证"},
+            ],
+        },
+    }
+    script = (
+        "import json, streamlit as st\n"
+        "from app.main import _consume_answer_cite, _consume_graph_selection, show_result\n"
+        "if __name__ == '__main__':\n"
+        f"    resp = json.loads({json.dumps(json.dumps(resp))})\n"
+        "    if st.session_state.get('sim_cite'):\n"
+        "        class _FakeRes:\n"
+        "            cite = st.session_state['sim_cite']\n"
+        "        _consume_answer_cite(_FakeRes(), st.session_state['pfx'], 2)\n"
+        "    if st.session_state.get('sim_sel'):\n"
+        "        class _FakeGraph:\n"
+        "            selection = st.session_state['sim_sel']\n"
+        "        _consume_graph_selection(_FakeGraph(), st.session_state['pfx'], 2)\n"
+        "    show_result(resp, repo='example/toy')\n"
+    )
+    page = AppTest.from_string(script).run()
+    assert not page.exception
+    assert any(c.value == "first verbatim quote" for c in page.code)
+
+    # Extract actual anchor prefix from the active evidence anchor in markdown.
+    import re
+
+    m = re.search(r'<a id="([0-9a-f]+-)evidence-1">', "\n".join(x.value for x in page.markdown))
+    assert m, "Missing evidence-1 anchor"
+    pfx = m.group(1)
+
+    # Simulate clicking `[2]` in Direct Answer card -> drawer switches to second quote.
+    page.session_state["pfx"] = pfx
+    page.session_state["sim_cite"] = {"num": 2, "_ts": 1001}
+    page.run()
+    assert not page.exception
+    assert any(c.value == "second verbatim quote" for c in page.code)
+
+    # Simulate clicking graph node PR#10 -> drawer focuses PR#10 and jumps to evidence [1].
+    page.session_state["sim_cite"] = None
+    page.session_state["sim_sel"] = {
+        "kind": "node", "ref": "PR#10", "evidence_numbers": [1], "layout": "matrix", "_ts": 2002,
+    }
+    page.run()
+    assert not page.exception
+    assert any(c.value == "first verbatim quote" for c in page.code)
+    assert any("PR#10" in info.value for info in page.info)
+    assert _bidi_payload(page, "historykg_graph_cockpit_v2")["default_layout"] == "matrix"
+
+
+@pytest.mark.parametrize("repo_name", ["pallets-eco/blinker", "org/third-repo"])
+def test_bug5_external_repo_refusal_uses_actual_repo_name(repo_name):
+    job = {**JOB, "repo": repo_name}
+    resp = result("unsupported", claims=[])
+    resp["gaps"] = [{"reason": "external_project", "message": "越仓引用"}]
+    with patch("app.backend.get", return_value=job), \
+         patch("app.backend.ask", return_value=resp):
+        page = observed(job).run()
+        page.text_input[1].set_value("看看外部仓库 PR")
+        next(b for b in page.button if b.label == "查询").click().run()
+        assert not page.exception
+        warnings = "\n".join(w.value for w in page.warning)
+        assert f"只覆盖 {repo_name}" in warnings
+        assert "只覆盖 pallets/itsdangerous" not in warnings
+
+
+def test_explorer_real_passage_id_shape_without_evidence_id_and_unresolved_file():
+    from app.explorer import _cached_explore, _show_file_ast
+    from app.visuals import build_evidence_catalog, evidence_levels
+
+    # Real GraphToolbox._passage() records have `passage_id` (int) and NO `evidence_id`.
+    real_passages = [
+        {
+            "passage_id": 1,
+            "source_id": "SourceDocument:abc123",
+            "start": 10,
+            "end": 42,
+            "quote": "from .exc import BadSignature",
+            "kind": "code",
+            "url": "https://github.com/pallets/itsdangerous/blob/deadbeef/src/itsdangerous/signer.py",
+            "evidence_role": "Imports",
+            "from": "File:src/itsdangerous/signer.py",
+            "to": "File:src/itsdangerous/exc.py",
+        },
+        {
+            "passage_id": 2,
+            "source_id": "SourceDocument:def456",
+            "start": 0,
+            "end": 28,
+            "quote": "M\tsrc/itsdangerous/signer.py",
+            "kind": "git_output",
+            "url": "https://github.com/pallets/itsdangerous/commit/1234567890abcdef",
+            "evidence_role": "first_parent_name_status",
+            "pr": "PR#378",
+            "commit_sha": "1234567890abcdef",
+        },
+    ]
+    cat = build_evidence_catalog({"evidence": real_passages})
+    assert len(cat["catalog"]) == 2
+    assert 1 in cat["entity_to_evidence"]["File:src/itsdangerous/signer.py"]
+    assert 1 in cat["entity_to_evidence"]["File:src/itsdangerous/exc.py"]
+    assert 2 in cat["entity_to_evidence"]["PR#378"]
+    assert 2 in cat["entity_to_evidence"]["Commit:12345678"]
+    assert evidence_levels(cat["catalog"][0]) == ("AST静态",)
+    assert evidence_levels(cat["catalog"][1]) == ("Git实证",)
+
+    # Unresolved custom path (`status="unresolved"` without `"error"`) renders warning.
+    _cached_explore.clear()
+    script = (
+        "from unittest.mock import patch\n"
+        "from app.explorer import _show_file_ast\n"
+        "overview = {'repo': 'pallets/itsdangerous', 'sample_files': ['missing.py']}\n"
+        "payload = {'item': {'status': 'unresolved'}}\n"
+        "with patch('app.explorer._cached_explore', return_value=payload):\n"
+        "    _show_file_ast('ds-test', overview)\n"
+    )
+    page = AppTest.from_string(script).run()
+    assert not page.exception
+    assert any("未在冻结图谱中找到" in w.value for w in page.warning)
+    assert callable(_show_file_ast)
+
+
+def test_git_release_check_bare_sha_and_no_backticks_in_plain_labels_or_qbar():
+    from app.graph_canvas import normalize_subgraph
+    from app.visuals import (
+        ab_comparison_chart,
+        evidence_card_label,
+        pr_merge_timeline_chart,
+        release_timeline_chart,
+        source_ref_label,
+    )
+
+    git_rel = {
+        "source_kind": "git_output",
+        "url": "https://github.com/pallets/itsdangerous/releases",
+        "quote": (
+            "官方 PR #371 的合并提交：1e9550e9c30a1a9c346fed78815c4b23573ffb73\n"
+            "核对冻结的 6 个 GitHub 正式版，按 UTC 发布时间排序。最早正式版：2.2.0。"
+        ),
+    }
+    assert source_ref_label(git_rel) == "PR #371 正式版核验 (→ 2.2.0)"
+
+    git_excluded = {
+        "source_kind": "git_output",
+        "url": "https://github.com/pallets/itsdangerous/releases",
+        "quote": (
+            "官方 PR #378 的合并提交：2f69e841d2a979c616a55b226e444694f5d9c962\n"
+            "冻结正式版全部不包含该合并提交。"
+        ),
+    }
+    assert source_ref_label(git_excluded) == "PR #378 正式版核验 (未含)"
+
+    bare_sha = {
+        "url": "https://github.com/pallets/itsdangerous",
+        "quote": "ebed1edcfcda503f244ba2904a7b6f96e6495576",
+    }
+    assert source_ref_label(bare_sha) == "提交 ebed1edc"
+
+    # Plain-text card label must not inject literal markdown backticks into selectbox/title.
+    dunder_file = {
+        "source_kind": "code",
+        "url": "https://github.com/pallets/itsdangerous/blob/abc/src/itsdangerous/__init__.py",
+    }
+    assert evidence_card_label(dunder_file) == "src/itsdangerous/__init__.py · 冻结源码"
+
+    # Function node short label prefers `ref` (`::` or dotted suffix) over truncated raw `label`.
+    fn_sg = normalize_subgraph({
+        "nodes": [
+            {
+                "id": "fn1",
+                "ref": "Function:src/itsdangerous/signer.py::Signer.sign",
+                "type": "Function",
+                "label": "src/itsdangerous/signer.py sign src/itsdan",
+            },
+            {
+                "id": "fn2",
+                "ref": "Function:itsdangerous.signer._make_keys_list",
+                "type": "Function",
+                "label": "     src/itsdangerous/signer.py _make_keys",
+            },
+            {
+                "id": "fn3",
+                "ref": "Function:itsdangerous.signer.Signer.unsign",
+                "type": "Function",
+                "label": "     src/itsdangerous/signer.py unsign",
+            },
+        ],
+        "edges": [],
+    })
+    shorts = {n["key"]: n["short"] for n in fn_sg["nodes"]}
+    assert shorts["Function:src/itsdangerous/signer.py::Signer.sign"] == "Signer.sign"
+    assert shorts["Function:itsdangerous.signer._make_keys_list"] == "_make_keys_list"
+    assert shorts["Function:itsdangerous.signer.Signer.unsign"] == "Signer.unsign"
+
+    # Timeline & A/B Altair specs use clean data-space encodings (no pixel value in y/y2).
+    rel_spec = release_timeline_chart([
+        {"kind": "release", "tag_name": "2.2.0", "published_at": "2024-04-16T00:00:00Z",
+         "prerelease": False},
+    ]).to_dict()
+    assert all("value" not in layer["encoding"].get("y2", {}) for layer in rel_spec["layer"])
+
+    pr_spec = pr_merge_timeline_chart([
+        {"ref": "PR#372", "title": "Drop 3.7", "merged_at": "2024-04-01T00:00:00Z"},
+    ]).to_dict()
+    assert all("value" not in layer["encoding"].get("y", {}) for layer in pr_spec["layer"])
+
+    ab_spec = ab_comparison_chart(agent_result(), result()).to_dict()
+    assert ab_spec["facet"]["column"]["sort"][0] == "耗时 (秒)"
+
+    # Question banner must not leak literal markdown backticks around `__version__`.
+    resp = result()
+    resp["query"]["question"] = "为什么弃用 __version__？"
+    with patch("app.backend.get", return_value=JOB), \
+         patch("app.backend.ask", return_value=resp):
+        page = observed(JOB).run()
+        page.text_input[1].set_value("为什么弃用 __version__？")
+        next(b for b in page.button if b.label == "查询").click().run()
+        assert not page.exception
+        qbar = next(m.value for m in page.markdown if '<div class="hk-qtext">' in m.value)
+        assert "为什么弃用 __version__？" in qbar
+        assert "`__version__`" not in qbar
+
+
+def test_dual_repo_lecture_tour_buttons_switch_without_widget_state_error(tmp_path, monkeypatch):
+    """Clicking cross-repo lecture tour buttons must use on_click and never raise widget errors."""
+    its_dir = tmp_path / "itsdangerous"
+    blinker_dir = tmp_path / "blinker"
+    its_dir.mkdir()
+    blinker_dir.mkdir()
+    (its_dir / "manifest.json").write_text(json.dumps({
+        "dataset_id": "dataset:its",
+        "profile_version": "full_history_v1",
+        "repo": "pallets/itsdangerous",
+        "retrieved_at": "2026-11-16T06:31:18Z",
+        "sources": [{"id": "s1"}],
+    }), encoding="utf-8")
+    (blinker_dir / "manifest.json").write_text(json.dumps({
+        "dataset_id": "dataset:blinker",
+        "profile_version": "full_history_v1",
+        "repo": "pallets-eco/blinker",
+        "retrieved_at": "2026-11-26T00:00:00Z",
+        "sources": [{"id": "s2"}],
+    }), encoding="utf-8")
+    monkeypatch.setenv("HISTORYKG_DEMO_DATASET_DIR", str(its_dir))
+    monkeypatch.setenv("HISTORYKG_EXTRA_DATASET_DIRS", str(blinker_dir))
+
+    def fake_explore(dataset_id, **kwargs):
+        if kwargs.get("entity_ref") == "Project":
+            return {
+                "mode": "aggregate",
+                "item": {
+                    "entity": "Project",
+                    "has_closure_data": True,
+                    "pair_count": 2,
+                    "official_closes_count": 1,
+                    "claims_to_close_count": 2,
+                    "claim_only_count": 1,
+                    "official_only_count": 0,
+                    "unmerged_claims_count": 1,
+                    "unknown_merge_count": 0,
+                    "previous_offset": None,
+                    "next_offset": None,
+                    "official_closes": [
+                        {"pr": "PR#141", "issue": "Issue#128", "merged": True, "state": "MERGED"}
+                    ],
+                    "claims_to_close": [
+                        {"pr": "PR#57", "issue": "Issue#56", "merged": False, "state": "CLOSED"}
+                    ],
+                    "graph_nodes": [],
+                    "graph_edges": [],
+                    "passages": [],
+                },
+            }
+        return {
+            "mode": "overview",
+            "repo": (
+                "pallets-eco/blinker"
+                if dataset_id == "dataset:blinker"
+                else "pallets/itsdangerous"
+            ),
+            "entity_counts": {"PullRequest": 10},
+            "relation_counts": {"Closes": 5},
+            "official_releases": ["1.9.0"],
+            "decision_status_counts": {"accepted": 1},
+            "top_developers": [],
+            "sample_files": ["src/itsdangerous/signer.py"],
+        }
+
+    with patch("app.backend.explore", side_effect=fake_explore):
+        page = AppTest.from_file("../app/main.py", default_timeout=20).run()
+        assert not page.exception
+        tour_btn = next(b for b in page.button if "Blinker 关闭审计" in b.label)
+        page = tour_btn.click().run()
+        assert not page.exception
+        assert page.session_state["active-demo-repo"] == "pallets-eco/blinker"
+        assert page.session_state["dataset:blinker-workspace-mode"] == "交互图谱探查（0 费用）"
+        assert page.session_state["dataset:blinker-explorer-section"] == "官方关闭审计"
+
+
+def test_pr_merge_timeline_stacks_dense_cluster_without_collision():
+    """Dense PR bursts within a few days must occupy distinct vertical lanes."""
+    from app.visuals import pr_merge_timeline_chart
+
+    prs = [
+        {
+            "ref": f"PR#{370 + i}",
+            "title": f"Change {i}",
+            "merged_at": f"2024-04-{12 + (i % 4):02d}T10:00:00Z",
+        }
+        for i in range(6)
+    ] + [
+        {"ref": "PR#352", "title": "Earlier", "merged_at": "2023-07-01T10:00:00Z"},
+    ]
+    spec = pr_merge_timeline_chart(prs).to_dict()
+    rows = next(
+        layer["data"]["values"]
+        for layer in spec["layer"]
+        if isinstance(layer.get("data"), dict)
+        and isinstance(layer["data"].get("values"), list)
+        and layer["data"]["values"]
+        and "lane" in layer["data"]["values"][0]
+    )
+    april_lanes = [r["lane"] for r in rows if r["date"].startswith("2024-04")]
+    assert len(set(april_lanes)) == 6
+
+
