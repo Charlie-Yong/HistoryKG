@@ -55,9 +55,13 @@ WORKBENCH_CSS = """<style>
 .stApp {
     background-color: #F8F9FB !important;
 }
+header[data-testid="stHeader"] {
+    background-color: rgba(248, 249, 251, 0.92) !important;
+    backdrop-filter: blur(6px);
+}
 [data-testid="stMainBlockContainer"],
 .block-container {
-    padding-top: 0.9rem !important;
+    padding-top: 3.6rem !important;
     padding-bottom: 2.0rem !important;
     padding-left: 1.6rem !important;
     padding-right: 1.6rem !important;
@@ -824,9 +828,16 @@ def show_result(
         )
     if value["error"]:
         if value["error"].get("code") == "provider_balance_exhausted":
-            st.warning("DeepSeek 余额不足。本次查询已暂停。")
-        elif value["error"].get("code") in {"provider_auth_failed", "missing_deepseek_api_key"}:
-            st.warning("DeepSeek 凭据不可用。更新本机配置后可重试。")
+            st.warning("模型接口余额不足。本次查询已暂停。")
+        elif value["error"].get("code") in {
+            "provider_auth_failed",
+            "missing_deepseek_api_key",
+            "missing_api_key",
+        }:
+            st.warning(
+                "模型 API Key 不可用或未填写。"
+                "请在左侧边栏「模型接口与 API Key」检查后重试。"
+            )
         else:
             st.caption("请稍后重试，或检查检索、图数据库和模型配置。")
         if not evidence_only and value["error"].get("run_id"):
@@ -1124,7 +1135,7 @@ def question_form(job, *, projector_mode: bool = False):
         kind = st.session_state.get(f"{job['dataset_id']}-query-kind", "search")
         compare_text = bool(st.session_state.get(f"{job['dataset_id']}-ab-compare", False))
 
-    chosen_question = st.session_state.pop("pending_tour_question", None)
+    chosen_question = None
     if submitted and question.strip():
         chosen_question = question.strip()
     if job.get("repo") == "pallets/itsdangerous":
@@ -1156,19 +1167,26 @@ def question_form(job, *, projector_mode: bool = False):
         )
         with st.spinner(spinner):
             try:
-                result = backend.ask(
-                    job["dataset_id"], chosen_question, kind, answer_mode=answer_mode
-                )
+                override = _current_llm_override()
+                ask_kwargs = {"answer_mode": answer_mode}
+                if override is not None:
+                    ask_kwargs["llm_override"] = override
+                result = backend.ask(job["dataset_id"], chosen_question, kind, **ask_kwargs)
                 st.session_state["answer"] = (job["dataset_id"], result)
                 if run_ab:
-                    tx = backend.ask(
-                        job["dataset_id"], chosen_question, kind, answer_mode="text_agent"
-                    )
+                    tx_kwargs = {"answer_mode": "text_agent"}
+                    if override is not None:
+                        tx_kwargs["llm_override"] = override
+                    tx = backend.ask(job["dataset_id"], chosen_question, kind, **tx_kwargs)
                     st.session_state["ab_text_answer"] = (job["dataset_id"], tx)
                 else:
                     st.session_state.pop("ab_text_answer", None)
+            except ValueError as exc:
+                st.warning(str(exc))
+                st.session_state.pop("answer", None)
+                st.session_state.pop("ab_text_answer", None)
             except Exception:
-                st.error("查询调用失败，请由安装者检查服务连接。")
+                st.error("查询调用失败，请由安装者检查服务连接或模型 API Key。")
                 st.session_state.pop("answer", None)
                 st.session_state.pop("ab_text_answer", None)
 
@@ -1222,70 +1240,123 @@ def _read_manifest_dataset(directory: str) -> dict:
     }
 
 
-def _render_lecture_tour(datasets: list[dict], active: dict):
-    """Compact one-click guided tour capsules for classroom presentation."""
-    by_repo = {d["repo"]: d for d in datasets}
-    tour_items = []
-    if "pallets-eco/blinker" in by_repo:
-        tour_items.append((
-            "blinker-audit",
-            "导览 ① Blinker 关闭审计",
-            "pallets-eco/blinker",
-            "explorer",
-            "官方关闭审计",
-        ))
-    if "pallets/itsdangerous" in by_repo:
-        tour_items.append((
-            "its-ast",
-            "导览 ② signer.py AST 流图",
-            "pallets/itsdangerous",
-            "explorer",
-            "文件 AST 与演化",
-        ))
-        tour_items.append((
-            "its-delta",
-            "导览 ③ 2.2.0 增量总账",
-            "pallets/itsdangerous",
-            "explorer",
-            "版本增量总账",
-        ))
-        tour_items.append((
-            "its-pr372",
-            "导览 ④ PR #372 查证",
-            "pallets/itsdangerous",
-            "qa",
-            "PR #372 改了哪些文件？哪个正式版包含？",
-        ))
-    if not tour_items:
-        return
-    def _apply_lecture_tour(
-        target_repo: str,
-        target_dataset_id: str,
-        target_mode: str,
-        target_arg: str,
-        multi_repo: bool,
-    ):
-        if multi_repo:
-            st.session_state["active-demo-repo"] = target_repo
-        if target_mode == "explorer":
-            st.session_state[f"{target_dataset_id}-workspace-mode"] = WORKSPACE_MODES[1]
-            st.session_state[f"{target_dataset_id}-explorer-section"] = target_arg
-        else:
-            st.session_state[f"{target_dataset_id}-workspace-mode"] = WORKSPACE_MODES[0]
-            st.session_state["pending_tour_question"] = target_arg
+NEW_REPO_OPTION = "+ 导入新仓库"
 
-    cols = st.columns(len(tour_items), gap="small")
-    for col, (tid, lbl, target_repo, target_mode, target_arg) in zip(
-        cols, tour_items, strict=True
-    ):
-        ds = by_repo[target_repo]
-        col.button(
-            lbl,
-            key=f"lecture-tour-{tid}",
-            width="stretch",
-            on_click=_apply_lecture_tour,
-            args=(target_repo, ds["dataset_id"], target_mode, target_arg, len(datasets) > 1),
+
+def _current_llm_override() -> dict | None:
+    """Return active session-scoped LLM provider override, or None to use local default config."""
+    preset = str(st.session_state.get("llm-provider-preset") or backend.DEFAULT_PROVIDER_PRESET)
+    api_key = str(st.session_state.get("llm-api-key") or "").strip()
+    if preset == backend.LOCAL_DEFAULT_PRESET or not api_key:
+        return None
+    defaults = backend.LLM_PROVIDER_PRESETS.get(preset, {})
+    return {
+        "preset": preset,
+        "api_key": api_key,
+        "model_id": str(
+            st.session_state.get("llm-model-id") or defaults.get("model_id") or ""
+        ).strip(),
+        "base_url": str(
+            st.session_state.get("llm-base-url") or defaults.get("base_url") or ""
+        ).strip(),
+    }
+
+
+def _render_llm_settings(*, projector_mode: bool = False):
+    """Render sidebar session-only API provider & key selector (defaulting to DeepSeek)."""
+    if projector_mode:
+        return
+    presets = list(backend.LLM_PROVIDER_PRESETS.keys())
+    if "llm-provider-preset" not in st.session_state:
+        st.session_state["llm-provider-preset"] = backend.DEFAULT_PROVIDER_PRESET
+    prev_preset = st.session_state.get("_llm-prev-preset")
+    cur_preset = st.session_state["llm-provider-preset"]
+    if prev_preset != cur_preset:
+        defaults = backend.LLM_PROVIDER_PRESETS.get(cur_preset, {})
+        st.session_state["llm-model-id"] = defaults.get("model_id", "")
+        st.session_state["llm-base-url"] = defaults.get("base_url", "")
+        st.session_state["_llm-prev-preset"] = cur_preset
+
+    with st.sidebar:
+        st.markdown("### 模型接口与 API Key")
+        selected_preset = st.selectbox(
+            "模型服务商",
+            presets,
+            key="llm-provider-preset",
+            help="默认选中 DeepSeek；留空 API Key 时自动沿用本机默认配置。",
         )
+        defaults = backend.LLM_PROVIDER_PRESETS.get(selected_preset, {})
+        if selected_preset != prev_preset:
+            st.session_state["llm-model-id"] = defaults.get("model_id", "")
+            st.session_state["llm-base-url"] = defaults.get("base_url", "")
+            st.session_state["_llm-prev-preset"] = selected_preset
+        disabled_fields = selected_preset == backend.LOCAL_DEFAULT_PRESET
+        st.text_input(
+            "API Key",
+            type="password",
+            key="llm-api-key",
+            placeholder=defaults.get("placeholder", "输入 API Key"),
+            disabled=disabled_fields,
+            help="仅保存在当前浏览器会话内存中，绝不写入配置文件或硬盘。",
+        )
+        st.text_input(
+            "模型名称",
+            key="llm-model-id",
+            placeholder=defaults.get("model_id") or "例如 deepseek-chat",
+            disabled=disabled_fields,
+        )
+        if not disabled_fields:
+            st.text_input(
+                "接口地址（Base URL）",
+                key="llm-base-url",
+                placeholder="https://api.deepseek.com/v1",
+                help="支持任意 OpenAI 兼容 /chat/completions 接口地址。",
+            )
+        active_key = str(st.session_state.get("llm-api-key") or "").strip()
+        active_model = str(st.session_state.get("llm-model-id") or "").strip()
+        if selected_preset == backend.LOCAL_DEFAULT_PRESET or not active_key:
+            st.caption("当前状态：未填 Key，自动沿用本机默认模型通道。")
+        else:
+            st.success(f"已启用：{selected_preset} / {active_model or '未填模型'}")
+        st.caption("密钥仅在当前会话内存中生效，不写入磁盘或缓存。")
+
+
+def _render_new_repository_panel():
+    """Render URL input form and live build tracker for importing a new GitHub Python repository."""
+    existing = st.query_params.get("job")
+    if not existing and "job_id" not in st.session_state:
+        existing = os.environ.get("HISTORYKG_DEMO_JOB_ID")
+    if existing and existing != st.session_state.get("job_id"):
+        st.session_state["job_id"] = existing
+        st.session_state.pop("answer", None)
+    st.subheader("导入新 GitHub 仓库")
+    st.caption(
+        "输入公开 GitHub Python 仓库链接，系统将只读采集讨论、官方 API、"
+        "Git 历史与静态 AST 依赖并构建图谱。"
+        "中小仓库完整构建通常需 10–40 分钟，完成后可直接在本页问答与探查。"
+    )
+    with st.form("repository_form"):
+        url = st.text_input("仓库链接", placeholder="https://github.com/owner/repository")
+        submitted = st.form_submit_button("开始整理")
+    if submitted:
+        try:
+            override = _current_llm_override()
+            job = (
+                backend.start(url.strip(), llm_override=override)
+                if override is not None
+                else backend.start(url.strip())
+            )
+            st.session_state["job_id"] = job["job_id"]
+            st.query_params["job"] = job["job_id"]
+            st.session_state.pop("answer", None)
+        except (ValueError, ValidationError) as exc:
+            msg = str(exc) if "接口地址" in str(exc) or "模型名称" in str(exc) else (
+                "暂不支持此输入，请填写公开 GitHub Python 仓库链接。"
+            )
+            st.warning(msg)
+        except Exception:
+            st.error("构建服务暂不可用，请由安装者检查配置。")
+    current_job()
 
 
 def show_frozen_dataset(directory, *, projector_mode: bool = False):
@@ -1303,19 +1374,20 @@ def show_frozen_dataset(directory, *, projector_mode: bool = False):
             if path == directory:
                 st.error("无法读取冻结数据的清单。请检查演示数据的位置。")
                 return
-    active = datasets[0]
-    if len(datasets) > 1:
-        by_repo = {d["repo"]: d for d in datasets}
-        selected_repo = st.segmented_control(
-            "切换已载入的冻结仓库",
-            list(by_repo.keys()),
-            default=datasets[0]["repo"],
-            key="active-demo-repo",
-        ) or datasets[0]["repo"]
-        active = by_repo[selected_repo]
+    by_repo = {d["repo"]: d for d in datasets}
+    repo_options = [*by_repo.keys(), NEW_REPO_OPTION]
+    selected_repo = st.segmented_control(
+        "切换仓库或导入新仓库",
+        repo_options,
+        default=datasets[0]["repo"],
+        key="active-demo-repo",
+    ) or datasets[0]["repo"]
 
-    _render_lecture_tour(datasets, active)
+    if selected_repo == NEW_REPO_OPTION:
+        _render_new_repository_panel()
+        return
 
+    active = by_repo.get(selected_repo, datasets[0])
     st.subheader(active["repo"])
     frozen_at = active.get("retrieved_at")
     scope = (
@@ -1341,7 +1413,11 @@ def current_job():
     if job["status"] in {"blocked", "failed"}:
         if st.button("继续构建", help="从后端已保存的阶段继续，不重新采集已完成资料。"):
             try:
-                backend.resume(job_id)
+                override = _current_llm_override()
+                if override is not None:
+                    backend.resume(job_id, llm_override=override)
+                else:
+                    backend.resume(job_id)
                 st.rerun(scope="fragment")
             except Exception:
                 st.error("恢复失败，请由安装者检查后端配置。")
@@ -1420,30 +1496,13 @@ def main():
             st.error("冻结结果文件无法核验，请由安装者检查备份。")
         return
 
+    _render_llm_settings(projector_mode=projector_mode)
+
     frozen_directory = os.environ.get("HISTORYKG_DEMO_DATASET_DIR")
     if frozen_directory:
         show_frozen_dataset(frozen_directory, projector_mode=projector_mode)
         return
-    existing = st.query_params.get("job")
-    if not existing and "job_id" not in st.session_state:
-        existing = os.environ.get("HISTORYKG_DEMO_JOB_ID")
-    if existing and existing != st.session_state.get("job_id"):
-        st.session_state["job_id"] = existing
-        st.session_state.pop("answer", None)
-    with st.form("repository_form"):
-        url = st.text_input("仓库链接", placeholder="https://github.com/owner/repository")
-        submitted = st.form_submit_button("开始整理")
-    if submitted:
-        try:
-            job = backend.start(url.strip())
-            st.session_state["job_id"] = job["job_id"]
-            st.query_params["job"] = job["job_id"]
-            st.session_state.pop("answer", None)
-        except (ValueError, ValidationError):
-            st.warning("暂不支持此输入，请填写公开 GitHub Python 仓库链接。")
-        except Exception:
-            st.error("构建服务暂不可用，请由安装者检查配置。")
-    current_job()
+    _render_new_repository_panel()
 
 
 if __name__ == "__main__":

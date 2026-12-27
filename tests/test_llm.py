@@ -439,3 +439,69 @@ def test_bailian_answer_sends_configured_cap_and_uses_local_credentials(tmp_path
     assert result["status"] == "ok"
     assert not any("test-only-local-token" in p.read_text()
                    for p in Path(req["output_directory"]).rglob("*.json"))
+
+
+def test_openai_compatible_runtime_api_key_never_persists_to_disk(tmp_path, monkeypatch):
+    from historykg.llm.gateway import OPENAI_COMPATIBLE, runtime_api_key
+
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    req = prepared(
+        tmp_path,
+        task="answer",
+        config={
+            "provider": OPENAI_COMPATIBLE,
+            "base_url": "https://api.deepseek.com/v1",
+            "model_id": "deepseek-chat",
+            "max_output_tokens": 128,
+            "max_retries": 0,
+        },
+    )
+    assert "thinking" not in req["body"]
+    seen = {}
+
+    def handler(request):
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        seen["body"] = json.loads(request.content)
+        return response({"ok": True})
+
+    secret = "sk-never-write-to-disk-999"
+    with runtime_api_key(secret):
+        result = run_request(
+            req,
+            budget={"ledger_path": str(tmp_path / "trial.sqlite3"), "mode": "provider_balance"},
+            transport=httpx.MockTransport(handler),
+        )
+    assert result["status"] == "ok"
+    assert seen["url"] == "https://api.deepseek.com/v1/chat/completions"
+    assert seen["auth"] == f"Bearer {secret}"
+    assert seen["body"]["model"] == "deepseek-chat"
+    assert "thinking" not in seen["body"]
+    for file in tmp_path.rglob("*"):
+        if file.is_file():
+            assert secret not in file.read_bytes().decode("utf-8", errors="ignore")
+
+
+def test_bailian_december_route_forwards_1214_model_id(tmp_path, monkeypatch):
+    from historykg.llm.gateway import BAILIAN_FLASH_1214
+
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        '[model_providers.magpie]\nbase_url="http://127.0.0.1:1234/v1"\n'
+        'experimental_bearer_token="test-only-local-token"\n'
+    )
+    req = prepared(
+        tmp_path,
+        task="answer",
+        config={"route": BAILIAN_FLASH_1214, "thinking": "disabled", "max_retries": 0},
+    )
+
+    def relay(request):
+        payload = json.loads(request.content)
+        assert payload["model"] == BAILIAN_FLASH_1214
+        assert payload["enable_thinking"] is False
+        return response({"ok": True})
+
+    result = run_request(req, budget=budget(tmp_path), transport=httpx.MockTransport(relay))
+    assert result["status"] == "ok"

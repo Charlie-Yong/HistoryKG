@@ -212,14 +212,31 @@ def _fold_repeated_quotes(results, shown_quotes):
 
 
 def _model_config(config):
+    answer_cfg = config.get("answer") or {}
+    if answer_cfg.get("provider") == gateway.OPENAI_COMPATIBLE:
+        merged = {
+            **answer_cfg,
+            **(config.get("agent") or {}),
+            "provider": gateway.OPENAI_COMPATIBLE,
+            "base_url": answer_cfg.get("base_url"),
+            "model_id": answer_cfg.get("model_id"),
+            "thinking": "disabled",
+            "max_input_bytes": (config.get("agent") or {}).get("max_input_bytes", 400_000),
+            "max_retries": 0,
+        }
+        merged.pop("route", None)
+        return merged
     configured = (config.get("agent") or {}).get("reasoning_effort", "low")
     if configured not in {"low", "medium", "high", "none"}:
         raise ValueError("agent.reasoning_effort 需为 low、medium、high 或 none")
+    route = answer_cfg.get("route")
+    if route not in gateway.BAILIAN_FLASH_ROUTES:
+        route = gateway.BAILIAN_FLASH
     return {
-        **(config.get("answer") or {}),
+        **answer_cfg,
         **(config.get("agent") or {}),
         "model_id": "deepseek-flash",
-        "route": gateway.BAILIAN_FLASH,
+        "route": route,
         "thinking": "disabled" if configured == "none" else "enabled",
         "reasoning_effort": configured,
         "max_input_bytes": (config.get("agent") or {}).get("max_input_bytes", 400_000),
