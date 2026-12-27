@@ -505,3 +505,70 @@ def test_bailian_december_route_forwards_1214_model_id(tmp_path, monkeypatch):
 
     result = run_request(req, budget=budget(tmp_path), transport=httpx.MockTransport(relay))
     assert result["status"] == "ok"
+
+
+@pytest.mark.parametrize(
+    "bad_status,expected_err",
+    [
+        (400, "http_400"),
+        (403, "provider_auth_failed"),
+        (404, "http_404"),
+        (422, "http_422"),
+    ],
+)
+def test_openai_compatible_400_and_403_not_cached_and_retry_after_key_fix(
+    tmp_path, monkeypatch, bad_status, expected_err
+):
+    from historykg.llm.gateway import OPENAI_COMPATIBLE, runtime_api_key
+
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    req = prepared(
+        tmp_path,
+        task="answer",
+        config={
+            "provider": OPENAI_COMPATIBLE,
+            "base_url": "https://api.deepseek.com/v1",
+            "model_id": "deepseek-chat",
+            "max_output_tokens": 128,
+            "max_retries": 0,
+        },
+    )
+    settings = {"ledger_path": str(tmp_path / "trial.sqlite3"), "mode": "provider_balance"}
+    seen_auth = []
+
+    def handler(request):
+        auth = request.headers.get("authorization")
+        seen_auth.append(auth)
+        if auth == "Bearer bad-key":
+            return httpx.Response(bad_status, json={"error": {"message": "rejected"}})
+        return response({"ok": True})
+
+    transport = httpx.MockTransport(handler)
+    with runtime_api_key("bad-key"):
+        first = run_request(req, budget=settings, transport=transport)
+    assert first["status"] == "blocked"
+    assert first["error"] == expected_err
+    assert not (Path(req["output_directory"]) / "result.json").exists()
+
+    with runtime_api_key("good-key"):
+        second = run_request(req, budget=settings, transport=transport)
+    assert second["status"] == "ok"
+    assert second["new_requests"] == 1
+    assert not second["cache_hit"]
+    assert seen_auth == ["Bearer bad-key", "Bearer good-key"]
+
+
+def test_missing_codex_config_returns_blocked_missing_api_key(tmp_path, monkeypatch):
+    from historykg.llm.gateway import BAILIAN_FLASH
+
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-such-codex-home"))
+    req = prepared(
+        tmp_path,
+        task="answer",
+        config={"route": BAILIAN_FLASH, "thinking": "disabled", "max_retries": 0},
+    )
+    res = run_request(req, budget=budget(tmp_path))
+    assert res["status"] == "blocked"
+    assert res["error"] == "missing_api_key"
+    assert res["new_requests"] == 0

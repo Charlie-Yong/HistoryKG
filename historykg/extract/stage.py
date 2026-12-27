@@ -621,9 +621,10 @@ def _extract(root: Path, config: dict, budget: dict, out: Path, runner) -> dict:
         artifacts[name] = str(path)
     blocked = any(x.get("status") == "blocked" for x in failures)
     block_messages = {
-        "provider_balance_exhausted": "DeepSeek 余额不足",
-        "provider_auth_failed": "DeepSeek 凭据未通过认证",
+        "provider_balance_exhausted": "模型接口余额不足",
+        "provider_auth_failed": "模型接口凭据未通过认证",
         "missing_deepseek_api_key": "当前进程未配置 DeepSeek 凭据",
+        "missing_api_key": "当前会话未配置可用模型 API Key",
     }
     blocker = next((x["reason"] for x in failures if x["reason"] in block_messages), None)
     result = {

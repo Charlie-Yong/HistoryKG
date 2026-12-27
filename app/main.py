@@ -803,6 +803,13 @@ def show_result(
         isinstance(gap, dict) and gap.get("reason") == "external_project"
         for gap in value.get("gaps", [])
     ) and status == "unsupported"
+    err_code = (value.get("error") or {}).get("code") or ""
+    auth_or_config_err = err_code in {
+        "provider_balance_exhausted",
+        "provider_auth_failed",
+        "missing_deepseek_api_key",
+        "missing_api_key",
+    } or str(err_code).startswith("http_4")
     status_text = {
         "ok": "已找到可核对的记录" if evidence_only else "查询已返回",
         "empty": "本次数据范围未返回可支持答案的记录",
@@ -810,9 +817,14 @@ def show_result(
             "超出冻结仓库范围，已停止查证"
             if external else "当前资料或功能暂不支持这次请求"
         ),
-        "error": "查询服务失败",
+        "error": (
+            "在线模型未就绪（可填写左侧 API Key 或切换「只查证据（可离线）」）"
+            if auth_or_config_err else "查询服务失败"
+        ),
     }[status]
-    if status != "ok" or external:
+    if status == "error" and auth_or_config_err:
+        st.warning(status_text)
+    elif status != "ok" or external:
         {"ok": st.success, "empty": st.info, "unsupported": st.warning, "error": st.error}[
             status
         ](status_text)
@@ -827,21 +839,34 @@ def show_result(
             "为避免编造，本次不输出猜测性结论。"
         )
     if value["error"]:
-        if value["error"].get("code") == "provider_balance_exhausted":
+        err_msg = str(value["error"].get("message") or "")
+        err_type = str(value["error"].get("type") or "")
+        if err_code == "provider_balance_exhausted":
             st.warning("模型接口余额不足。本次查询已暂停。")
-        elif value["error"].get("code") in {
+        elif err_code in {
             "provider_auth_failed",
             "missing_deepseek_api_key",
             "missing_api_key",
         }:
             st.warning(
-                "模型 API Key 不可用或未填写。"
-                "请在左侧边栏「模型接口与 API Key」检查后重试。"
+                "尚未填写或未通过校验的模型 API Key。"
+                "请在左侧边栏「模型接口与 API Key」填写可用凭据后重试。"
+            )
+        elif str(err_code).startswith("http_4"):
+            st.warning(
+                f"模型接口拒绝请求（{err_code}）。"
+                "请检查左侧边栏 API Key、模型名称或接口地址（通常以 /v1 结尾）后重试。"
+            )
+        elif "neo4j" in err_msg.lower() or err_type in {"ServiceUnavailable", "AuthError"}:
+            st.warning(
+                "无法连接 Neo4j 图数据库。请确认 Neo4j 已启动，"
+                "并通过 HISTORYKG_PROJECT_CONFIG、HISTORYKG_DEMO_BOLT_PORT 或 "
+                "HISTORYKG_NEO4J_URI 配置连接地址（推荐使用 tools.serve_frozen 启动）。"
             )
         else:
             st.caption("请稍后重试，或检查检索、图数据库和模型配置。")
-        if not evidence_only and value["error"].get("run_id"):
-            st.info("可以切换到「只查证据」后再次提交本题。")
+        if not evidence_only:
+            st.info("也可直接将上方「查询模式」切换为「只查证据（可离线）」免 Key 查证。")
 
     # TOP FULL-WIDTH DIRECT ANSWER CARD (Decision 2 & Decision 4)
     summary = build_direct_answer_summary(
@@ -1030,7 +1055,14 @@ def show_job(job):
               full_history=job["profile_version"] == "full_history_v1")
     if job["error"]:
         error = job["error"]
-        st.error(error.get("message") or error.get("code") or "后端返回了构建错误。")
+        message = error.get("message")
+        if not message and error.get("code") == "stage_blocked":
+            stage_name = STAGE_NAMES.get(error.get("stage"), error.get("stage") or "当前")
+            message = (
+                f"{stage_name}阶段已暂停"
+                "（请检查侧边栏 API Key、接口余额或服务配置后点击「继续构建」）。"
+            )
+        st.error(message or error.get("code") or "后端返回了构建错误。")
     with st.expander("任务详情（诊断）"):
         # Local paths and backend connection configuration are not sent to the UI.
         st.json({k: job[k] for k in ("job_id", "dataset_id", "profile_version", "status",
@@ -1241,23 +1273,40 @@ def _read_manifest_dataset(directory: str) -> dict:
 
 
 NEW_REPO_OPTION = "+ 导入新仓库"
+_LLM_WIDGET_SHADOW_KEYS = (
+    ("llm-provider-preset", "_saved-llm-provider-preset"),
+    ("llm-api-key", "_saved-llm-api-key"),
+    ("llm-model-id", "_saved-llm-model-id"),
+    ("llm-base-url", "_saved-llm-base-url"),
+)
+
+
+def _llm_state(widget_key: str, shadow_key: str, default: str = "") -> str:
+    if widget_key in st.session_state:
+        return str(st.session_state.get(widget_key) or "")
+    if shadow_key in st.session_state:
+        return str(st.session_state.get(shadow_key) or "")
+    return default
 
 
 def _current_llm_override() -> dict | None:
     """Return active session-scoped LLM provider override, or None to use local default config."""
-    preset = str(st.session_state.get("llm-provider-preset") or backend.DEFAULT_PROVIDER_PRESET)
-    api_key = str(st.session_state.get("llm-api-key") or "").strip()
+    preset = (
+        _llm_state("llm-provider-preset", "_saved-llm-provider-preset")
+        or backend.DEFAULT_PROVIDER_PRESET
+    )
+    api_key = _llm_state("llm-api-key", "_saved-llm-api-key").strip()
     if preset == backend.LOCAL_DEFAULT_PRESET or not api_key:
         return None
     defaults = backend.LLM_PROVIDER_PRESETS.get(preset, {})
     return {
         "preset": preset,
         "api_key": api_key,
-        "model_id": str(
-            st.session_state.get("llm-model-id") or defaults.get("model_id") or ""
+        "model_id": (
+            _llm_state("llm-model-id", "_saved-llm-model-id") or defaults.get("model_id") or ""
         ).strip(),
-        "base_url": str(
-            st.session_state.get("llm-base-url") or defaults.get("base_url") or ""
+        "base_url": (
+            _llm_state("llm-base-url", "_saved-llm-base-url") or defaults.get("base_url") or ""
         ).strip(),
     }
 
@@ -1265,8 +1314,16 @@ def _current_llm_override() -> dict | None:
 def _render_llm_settings(*, projector_mode: bool = False):
     """Render sidebar session-only API provider & key selector (defaulting to DeepSeek)."""
     if projector_mode:
+        # Snapshot widget values into non-widget shadow keys before unmounting the sidebar,
+        # so toggling projector mode never discards the user's session API key.
+        for widget_key, shadow_key in _LLM_WIDGET_SHADOW_KEYS:
+            if widget_key in st.session_state:
+                st.session_state[shadow_key] = st.session_state[widget_key]
         return
     presets = list(backend.LLM_PROVIDER_PRESETS.keys())
+    for widget_key, shadow_key in _LLM_WIDGET_SHADOW_KEYS:
+        if widget_key not in st.session_state and shadow_key in st.session_state:
+            st.session_state[widget_key] = st.session_state[shadow_key]
     if "llm-provider-preset" not in st.session_state:
         st.session_state["llm-provider-preset"] = backend.DEFAULT_PROVIDER_PRESET
     prev_preset = st.session_state.get("_llm-prev-preset")
@@ -1275,6 +1332,8 @@ def _render_llm_settings(*, projector_mode: bool = False):
         defaults = backend.LLM_PROVIDER_PRESETS.get(cur_preset, {})
         st.session_state["llm-model-id"] = defaults.get("model_id", "")
         st.session_state["llm-base-url"] = defaults.get("base_url", "")
+        if prev_preset is not None:
+            st.session_state["llm-api-key"] = ""
         st.session_state["_llm-prev-preset"] = cur_preset
 
     with st.sidebar:
@@ -1283,12 +1342,13 @@ def _render_llm_settings(*, projector_mode: bool = False):
             "模型服务商",
             presets,
             key="llm-provider-preset",
-            help="默认选中 DeepSeek；留空 API Key 时自动沿用本机默认配置。",
+            help="默认选中 DeepSeek；切换服务商会自动清空已填 Key 以防串用。",
         )
         defaults = backend.LLM_PROVIDER_PRESETS.get(selected_preset, {})
-        if selected_preset != prev_preset:
+        if selected_preset != st.session_state.get("_llm-prev-preset"):
             st.session_state["llm-model-id"] = defaults.get("model_id", "")
             st.session_state["llm-base-url"] = defaults.get("base_url", "")
+            st.session_state["llm-api-key"] = ""
             st.session_state["_llm-prev-preset"] = selected_preset
         disabled_fields = selected_preset == backend.LOCAL_DEFAULT_PRESET
         st.text_input(
@@ -1309,13 +1369,16 @@ def _render_llm_settings(*, projector_mode: bool = False):
             st.text_input(
                 "接口地址（Base URL）",
                 key="llm-base-url",
-                placeholder="https://api.deepseek.com/v1",
-                help="支持任意 OpenAI 兼容 /chat/completions 接口地址。",
+                placeholder="https://api.deepseek.com/v1（通常以 /v1 结尾）",
+                help="支持任意 OpenAI 兼容接口（末尾通常带 /v1，自动拼接 /chat/completions）。",
             )
+        for widget_key, shadow_key in _LLM_WIDGET_SHADOW_KEYS:
+            if widget_key in st.session_state:
+                st.session_state[shadow_key] = st.session_state[widget_key]
         active_key = str(st.session_state.get("llm-api-key") or "").strip()
         active_model = str(st.session_state.get("llm-model-id") or "").strip()
         if selected_preset == backend.LOCAL_DEFAULT_PRESET or not active_key:
-            st.caption("当前状态：未填 Key，自动沿用本机默认模型通道。")
+            st.caption("当前状态：未填 Key，离线模式可直查；在线问答请填写 API Key。")
         else:
             st.success(f"已启用：{selected_preset} / {active_model or '未填模型'}")
         st.caption("密钥仅在当前会话内存中生效，不写入磁盘或缓存。")

@@ -4,11 +4,12 @@
     "reasoning_effort": "low"
   },
   "answer": {
+    "base_url": "https://api.deepseek.com/v1",
     "citation_style": "passage_numbers",
     "max_output_tokens": 8192,
     "max_retries": 0,
-    "model_id": "deepseek-flash",
-    "route": "bailian/deepseek-v4.1-flash-1017",
+    "model_id": "deepseek-chat",
+    "provider": "openai_compatible",
     "thinking": "disabled",
     "timeout_seconds": 30
   },

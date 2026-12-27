@@ -329,3 +329,92 @@ def test_recovery_retries_only_timeout_with_original_budget(tmp_path, monkeypatc
     assert all(p.read_bytes() == data for p, data in files.items())
     assert not recovery.recover_extraction(tmp_path, config=cfg, budget=ledger)["executed"]
     assert len(calls) == 4
+
+
+def test_extract_skips_single_http_400_unit_and_completes_partial(tmp_path, monkeypatch):
+    import json
+    from functools import partial
+
+    import httpx
+
+    from historykg.extract import stage
+    from historykg.llm.gateway import OPENAI_COMPATIBLE, run_request, runtime_api_key
+
+    _, candidate = extraction_input(tmp_path)
+    unit = read_jsonl(tmp_path / "source_units.jsonl")[0]
+    write_jsonl(tmp_path / "source_units.jsonl", [dict(unit, unit_id=f"u{i}") for i in range(1, 6)])
+    calls = []
+
+    def handler(request):
+        calls.append(request.content)
+        if len(calls) == 1:
+            return httpx.Response(400, json={"error": {"message": "bad unit payload"}})
+        return httpx.Response(200, json={
+            "model": "deepseek-chat",
+            "usage": {"prompt_tokens": 12, "completion_tokens": 9},
+            "choices": [{
+                "finish_reason": "stop",
+                "message": {"content": json.dumps({"candidates": [candidate]})},
+            }],
+        })
+
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr(
+        stage, "run_request", partial(run_request, transport=httpx.MockTransport(handler))
+    )
+    cfg = {
+        "provider": OPENAI_COMPATIBLE,
+        "base_url": "https://api.deepseek.com/v1",
+        "model_id": "deepseek-chat",
+        "max_retries": 0,
+    }
+    ledger = {"ledger_path": str(tmp_path / "ledger.sqlite3"), "mode": "provider_balance"}
+    with runtime_api_key("test-key"):
+        result = run_extract_stage(tmp_path, config=cfg, budget=ledger)
+    assert len(calls) == 5
+    assert result["status"] == "partial"
+    assert result["usage"]["actual_llm_extraction"] is True
+    assert result["usage"]["successful_extraction_chunks"] == 4
+    assert result["counts"]["failed_chunks_or_candidates"] == 1
+    failures = read_jsonl(tmp_path / "p4/failures.jsonl")
+    assert len(failures) == 1
+    assert failures[0]["unit_id"] == "u1"
+    assert failures[0]["status"] == "failed"
+    assert failures[0]["category"] == "http"
+
+
+@pytest.mark.parametrize("auth_status", [401, 403])
+def test_extract_blocks_immediately_on_auth_rejection(tmp_path, monkeypatch, auth_status):
+    from functools import partial
+
+    import httpx
+
+    from historykg.extract import stage
+    from historykg.llm.gateway import OPENAI_COMPATIBLE, run_request, runtime_api_key
+
+    extraction_input(tmp_path)
+    unit = read_jsonl(tmp_path / "source_units.jsonl")[0]
+    write_jsonl(tmp_path / "source_units.jsonl", [dict(unit, unit_id=f"u{i}") for i in range(1, 4)])
+    calls = []
+
+    def handler(request):
+        calls.append(request.content)
+        return httpx.Response(auth_status, json={"error": {"message": "unauthorized"}})
+
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr(
+        stage, "run_request", partial(run_request, transport=httpx.MockTransport(handler))
+    )
+    cfg = {
+        "provider": OPENAI_COMPATIBLE,
+        "base_url": "https://api.deepseek.com/v1",
+        "model_id": "deepseek-chat",
+        "max_retries": 0,
+    }
+    ledger = {"ledger_path": str(tmp_path / "ledger.sqlite3"), "mode": "provider_balance"}
+    with runtime_api_key("bad-key"):
+        result = run_extract_stage(tmp_path, config=cfg, budget=ledger)
+    assert len(calls) == 1
+    assert result["status"] == "blocked"
+    assert result["error"]["code"] == "provider_auth_failed"
+    assert result["usage"]["actual_llm_extraction"] is False
