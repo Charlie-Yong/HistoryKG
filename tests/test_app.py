@@ -1840,4 +1840,85 @@ def test_closure_audit_comparison_chart_preserves_unknown_merge_status():
     }
 
 
+def test_projector_mode_preserves_session_api_key_and_provider_switch_clears_key(
+    tmp_path, monkeypatch
+):
+    d1 = tmp_path / "its"
+    d1.mkdir()
+    (d1 / "manifest.json").write_text(json.dumps({
+        "dataset_id": JOB["dataset_id"],
+        "repo": "pallets/itsdangerous",
+        "profile_version": "full_history_v1",
+        "sources": ["a"],
+    }), encoding="utf-8")
+    monkeypatch.setenv("HISTORYKG_DEMO_DATASET_DIR", str(d1))
+    monkeypatch.delenv("HISTORYKG_EXTRA_DATASET_DIRS", raising=False)
+    monkeypatch.delenv("HISTORYKG_REPLAY_FILE", raising=False)
+
+    with patch("app.backend.ask", return_value=agent_result()) as ask:
+        page = AppTest.from_file(APP, default_timeout=20).run()
+        assert not page.exception
+
+        # 1. Enter session key in sidebar.
+        key_input = next(w for w in page.sidebar.text_input if w.label == "API Key")
+        key_input.set_value("sk-projector-persist-test").run()
+        assert not page.exception
+
+        # 2. Turn projector mode ON — sidebar unmounts, yet asking still passes the saved key.
+        proj_toggle = next(t for t in page.toggle if t.label == "教室投影模式")
+        proj_toggle.set_value(True).run()
+        assert not page.exception
+        q_input = next(w for w in page.main.text_input if w.label == "想了解这个项目的哪段历史？")
+        q_input.set_value("投影模式测试问题")
+        next(b for b in page.main.button if b.label == "查询").click().run()
+        assert not page.exception
+        ask.assert_called_once()
+        assert ask.call_args.kwargs["llm_override"]["api_key"] == "sk-projector-persist-test"
+
+        # 3. Turn projector mode OFF — sidebar restores the exact API Key.
+        proj_toggle = next(t for t in page.toggle if t.label == "教室投影模式")
+        proj_toggle.set_value(False).run()
+        assert not page.exception
+        restored_key = next(w for w in page.sidebar.text_input if w.label == "API Key")
+        assert restored_key.value == "sk-projector-persist-test"
+
+        # 4. Switching provider preset clears the old API key to prevent cross-provider leakage.
+        preset_box = next(s for s in page.sidebar.selectbox if s.label == "模型服务商")
+        preset_box.select("OpenAI").run()
+        assert not page.exception
+        cleared_key = next(w for w in page.sidebar.text_input if w.label == "API Key")
+        assert cleared_key.value == ""
+
+
+def test_missing_api_key_shows_actionable_warning_instead_of_red_error(tmp_path, monkeypatch):
+    d1 = tmp_path / "its"
+    d1.mkdir()
+    (d1 / "manifest.json").write_text(json.dumps({
+        "dataset_id": JOB["dataset_id"],
+        "repo": "pallets/itsdangerous",
+        "profile_version": "full_history_v1",
+        "sources": ["a"],
+    }), encoding="utf-8")
+    monkeypatch.setenv("HISTORYKG_DEMO_DATASET_DIR", str(d1))
+    monkeypatch.delenv("HISTORYKG_EXTRA_DATASET_DIRS", raising=False)
+    monkeypatch.delenv("HISTORYKG_REPLAY_FILE", raising=False)
+
+    missing_res = {
+        **result(),
+        "status": "error",
+        "claims": [],
+        "error": {"code": "missing_api_key", "run_id": None},
+    }
+    with patch("app.backend.ask", return_value=missing_res):
+        page = AppTest.from_file(APP, default_timeout=20).run()
+        q_input = next(w for w in page.main.text_input if w.label == "想了解这个项目的哪段历史？")
+        q_input.set_value("无 Key 测试")
+        next(b for b in page.main.button if b.label == "查询").click().run()
+        assert not page.exception
+        assert not page.error
+        assert any("API Key" in w.value for w in page.warning)
+        assert any("只查证据" in info.value for info in page.info)
+
+
+
 

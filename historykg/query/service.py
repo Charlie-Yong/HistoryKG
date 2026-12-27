@@ -1352,10 +1352,13 @@ def query(request, *, config: dict | None = None) -> QueryResult_v1:
             base["model_run_id"] = answer.get("run_id")
             if answer["status"] not in {"ok", "empty"}:
                 reason = answer.get("error")
-                code = reason if reason in {
+                if reason in {
                     "provider_balance_exhausted", "provider_auth_failed",
-                    "missing_deepseek_api_key",
-                } else "answer_failed"
+                    "missing_deepseek_api_key", "missing_api_key",
+                } or (isinstance(reason, str) and reason.startswith("http_4")):
+                    code = reason
+                else:
+                    code = "answer_failed"
                 base.update(status="error", error={"code": code,
                                                   "run_id": answer.get("run_id")})
             else:

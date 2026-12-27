@@ -412,7 +412,17 @@ def _run_locked(
             }
         headers = {"Authorization": "Bearer " + runtime_key}
     elif local_bailian:
-        endpoint, headers = bailian_connection()
+        try:
+            endpoint, headers = bailian_connection()
+        except (FileNotFoundError, KeyError, ValueError):
+            return {
+                "status": "blocked",
+                "run_id": request["run_id"],
+                "cache_hit": False,
+                "new_requests": 0,
+                "error": "missing_api_key",
+                "attempts": [],
+            }
     elif os.environ.get("DEEPSEEK_API_KEY"):
         endpoint = "https://api.deepseek.com/chat/completions"
         headers = {"Authorization": "Bearer " + os.environ["DEEPSEEK_API_KEY"]}
@@ -559,11 +569,19 @@ def _run_locked(
                 attempt_dir / "response.json",
                 {"status_code": response.status_code, "body": response.text},
             )
-            if response.status_code == 402 or (provider_balance and response.status_code == 401):
+            if response.status_code == 402 or (
+                (provider_balance or custom_openai) and response.status_code in {401, 403}
+            ):
                 provider_rejected = True
                 retryable = False
                 code = ("provider_balance_exhausted" if response.status_code == 402
                         else "provider_auth_failed")
+                record["error"] = code
+                result.update(status="blocked", error=code)
+            elif (provider_balance or custom_openai) and response.status_code in {400, 404, 422}:
+                provider_rejected = True
+                retryable = False
+                code = f"http_{response.status_code}"
                 record["error"] = code
                 result.update(status="blocked", error=code)
             elif not response.is_success:
