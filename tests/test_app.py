@@ -1920,5 +1920,77 @@ def test_missing_api_key_shows_actionable_warning_instead_of_red_error(tmp_path,
         assert any("只查证据" in info.value for info in page.info)
 
 
+def test_ask_and_start_without_project_config_supply_default_ledger(tmp_path, monkeypatch):
+    from app import backend
+
+    monkeypatch.delenv("HISTORYKG_PROJECT_CONFIG", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr(backend.pipeline, "ROOT", tmp_path)
+    override = {
+        "preset": "DeepSeek",
+        "api_key": "sk-direct-mode-test",
+        "model_id": "deepseek-chat",
+        "base_url": "https://api.deepseek.com/v1",
+    }
+
+    with patch.object(backend, "query") as mock_query:
+        mock_query.return_value.model_dump.return_value = result()
+        backend.ask("toy_v1", "直连测试", llm_override=override)
+    ask_cfg = mock_query.call_args.kwargs["config"]
+    assert ask_cfg["budget"]["ledger_path"] == str(tmp_path / ".local/usage.sqlite3")
+    assert ask_cfg["budget"]["mode"] == "provider_balance"
+
+    with patch.object(backend.pipeline, "start_build", return_value=JOB) as mock_start:
+        backend.start("https://github.com/example/toy", llm_override=override)
+    assert mock_start.call_args.args[0].profile == "full_history_v1"
+    start_cfg = mock_start.call_args.kwargs["config"]
+    assert start_cfg["budget"]["ledger_path"] == str(tmp_path / ".local/usage.sqlite3")
+    assert start_cfg["budget"]["mode"] == "provider_balance"
+
+
+def test_neo4j_error_and_stage_blocked_show_actionable_messages(tmp_path, monkeypatch):
+    d1 = tmp_path / "its"
+    d1.mkdir()
+    (d1 / "manifest.json").write_text(json.dumps({
+        "dataset_id": JOB["dataset_id"],
+        "repo": "pallets/itsdangerous",
+        "profile_version": "full_history_v1",
+        "sources": ["a"],
+    }), encoding="utf-8")
+    monkeypatch.setenv("HISTORYKG_DEMO_DATASET_DIR", str(d1))
+    monkeypatch.delenv("HISTORYKG_EXTRA_DATASET_DIRS", raising=False)
+    monkeypatch.delenv("HISTORYKG_REPLAY_FILE", raising=False)
+
+    neo4j_err = {
+        **result(),
+        "status": "error",
+        "claims": [],
+        "error": {
+            "code": "query_validation_or_io",
+            "type": "ValueError",
+            "message": "请配置neo4j_uri或HISTORYKG_NEO4J_URI",
+        },
+    }
+    with patch("app.backend.ask", return_value=neo4j_err):
+        page = AppTest.from_file(APP, default_timeout=20).run()
+        q_input = next(w for w in page.main.text_input if w.label == "想了解这个项目的哪段历史？")
+        q_input.set_value("Neo4j 未启动测试")
+        next(b for b in page.main.button if b.label == "查询").click().run()
+        assert not page.exception
+        assert any("Neo4j" in w.value for w in page.warning)
+
+    monkeypatch.delenv("HISTORYKG_DEMO_DATASET_DIR", raising=False)
+    blocked_job = {
+        **JOB,
+        "status": "blocked",
+        "stage": "extract",
+        "error": {"code": "stage_blocked", "stage": "extract"},
+    }
+    with patch("app.backend.get", return_value=blocked_job):
+        page = observed(blocked_job).run()
+        assert not page.exception
+        assert any("抽取决定与理由阶段已暂停" in e.value for e in page.error)
+
+
 
 

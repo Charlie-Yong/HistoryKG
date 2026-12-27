@@ -839,6 +839,8 @@ def show_result(
             "为避免编造，本次不输出猜测性结论。"
         )
     if value["error"]:
+        err_msg = str(value["error"].get("message") or "")
+        err_type = str(value["error"].get("type") or "")
         if err_code == "provider_balance_exhausted":
             st.warning("模型接口余额不足。本次查询已暂停。")
         elif err_code in {
@@ -854,6 +856,12 @@ def show_result(
             st.warning(
                 f"模型接口拒绝请求（{err_code}）。"
                 "请检查左侧边栏 API Key、模型名称或接口地址（通常以 /v1 结尾）后重试。"
+            )
+        elif "neo4j" in err_msg.lower() or err_type in {"ServiceUnavailable", "AuthError"}:
+            st.warning(
+                "无法连接 Neo4j 图数据库。请确认 Neo4j 已启动，"
+                "并通过 HISTORYKG_PROJECT_CONFIG、HISTORYKG_DEMO_BOLT_PORT 或 "
+                "HISTORYKG_NEO4J_URI 配置连接地址（推荐使用 tools.serve_frozen 启动）。"
             )
         else:
             st.caption("请稍后重试，或检查检索、图数据库和模型配置。")
@@ -1047,7 +1055,14 @@ def show_job(job):
               full_history=job["profile_version"] == "full_history_v1")
     if job["error"]:
         error = job["error"]
-        st.error(error.get("message") or error.get("code") or "后端返回了构建错误。")
+        message = error.get("message")
+        if not message and error.get("code") == "stage_blocked":
+            stage_name = STAGE_NAMES.get(error.get("stage"), error.get("stage") or "当前")
+            message = (
+                f"{stage_name}阶段已暂停"
+                "（请检查侧边栏 API Key、接口余额或服务配置后点击「继续构建」）。"
+            )
+        st.error(message or error.get("code") or "后端返回了构建错误。")
     with st.expander("任务详情（诊断）"):
         # Local paths and backend connection configuration are not sent to the UI.
         st.json({k: job[k] for k in ("job_id", "dataset_id", "profile_version", "status",

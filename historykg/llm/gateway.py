@@ -578,7 +578,11 @@ def _run_locked(
                         else "provider_auth_failed")
                 record["error"] = code
                 result.update(status="blocked", error=code)
-            elif (provider_balance or custom_openai) and response.status_code in {400, 404, 422}:
+            elif (
+                request["task"] == "answer"
+                and (provider_balance or custom_openai)
+                and response.status_code in {400, 404, 422}
+            ):
                 provider_rejected = True
                 retryable = False
                 code = f"http_{response.status_code}"

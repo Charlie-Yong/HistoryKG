@@ -227,6 +227,10 @@ def resume_build(
         if config.get("database_url"):
             frozen["database_url"] = config["database_url"]
         frozen["graph"] = {**frozen.get("graph", {}), **config.get("graph", {})}
+        if not (frozen.get("budget") or {}).get("ledger_path") and (
+            (config.get("budget") or {}).get("ledger_path")
+        ):
+            frozen["budget"] = {**(frozen.get("budget") or {}), **config["budget"]}
         if (config.get("model") or {}).get("provider") == gateway.OPENAI_COMPATIBLE:
             model_cfg = {
                 k: v
@@ -444,6 +448,26 @@ def _stage(job, directory, config):
     return _call(config["load_module"], "load_dataset", root, config=query_config(config))
 
 
+def default_budget(config: dict) -> dict:
+    """Provide a local ledger path and safe mode when no project config supplies one."""
+    budget = dict(config.get("budget") or {})
+    if not budget.get("ledger_path"):
+        jobs_root = Path(config.get("jobs_root") or ROOT / ".local/jobs")
+        budget["ledger_path"] = str(jobs_root.parent / "usage.sqlite3")
+    if not budget.get("mode") and not any(
+        budget.get(k)
+        for k in (
+            "approved_cny",
+            "max_cost_cny",
+            "max_total_cny",
+            "max_requests",
+            "max_tokens",
+        )
+    ):
+        budget["mode"] = "provider_balance"
+    return budget
+
+
 def query_config(config: dict) -> dict:
     graph = dict(config.get("graph", {}))
     if port := os.getenv("HISTORYKG_DEMO_BOLT_PORT"):
@@ -452,7 +476,7 @@ def query_config(config: dict) -> dict:
         "database_url": config.get("database_url"),
         "answer": config.get("answer", config.get("model", {})),
         "agent": config.get("agent", {}),
-        "budget": config.get("budget", {}),
+        "budget": default_budget(config),
         **graph,
     }
 

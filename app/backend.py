@@ -66,6 +66,7 @@ def _apply_llm_override(config: dict, llm_override: dict | None) -> tuple[dict, 
     model_cfg.pop("route", None)
     updated["answer"] = answer_cfg
     updated["model"] = model_cfg
+    updated["budget"] = pipeline.default_budget(updated)
     return updated, api_key
 
 

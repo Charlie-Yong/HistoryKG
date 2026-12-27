@@ -509,7 +509,12 @@ def test_bailian_december_route_forwards_1214_model_id(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "bad_status,expected_err",
-    [(400, "http_400"), (403, "provider_auth_failed")],
+    [
+        (400, "http_400"),
+        (403, "provider_auth_failed"),
+        (404, "http_404"),
+        (422, "http_422"),
+    ],
 )
 def test_openai_compatible_400_and_403_not_cached_and_retry_after_key_fix(
     tmp_path, monkeypatch, bad_status, expected_err
