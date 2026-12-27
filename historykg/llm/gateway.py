@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import copy
 import datetime as dt
 import hashlib
@@ -28,6 +29,33 @@ RATES = {"deepseek-flash": (2, 8), "deepseek-v4-pro": (9, 27)}
 
 
 BAILIAN_FLASH = "bailian/deepseek-v4.1-flash-1017"
+BAILIAN_FLASH_1214 = "bailian/deepseek-v4.1-flash-1214"
+BAILIAN_FLASH_ROUTES = frozenset({BAILIAN_FLASH, BAILIAN_FLASH_1214})
+OPENAI_COMPATIBLE = "openai_compatible"
+_RUNTIME_API_KEY: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "historykg_runtime_api_key", default=None
+)
+
+
+@contextlib.contextmanager
+def runtime_api_key(api_key: str | None):
+    """Bind a user-provided API key in memory only for the active request scope."""
+    cleaned = (api_key or "").strip() or None
+    token = _RUNTIME_API_KEY.set(cleaned)
+    try:
+        yield
+    finally:
+        _RUNTIME_API_KEY.reset(token)
+
+
+def _normalize_openai_base_url(base_url: str) -> str:
+    cleaned = (base_url or "").strip().rstrip("/")
+    parsed = urlsplit(cleaned)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("自定义模型接口地址必须以 http:// 或 https:// 开头。")
+    if parsed.username or parsed.password:
+        raise ValueError("接口地址中不能包含凭据，请使用 API Key 单独输入。")
+    return cleaned
 
 
 def transient_error(attempt: dict) -> str | None:
@@ -184,8 +212,16 @@ def prepare_request(
         raise ValueError("reference/judge必须显式写入P6控制的private_test路径。")
     if not private and "private_test" in root.parts:
         raise ValueError("生产任务不能读写P6 private_test缓存。")
-    model = config.get("model_id", "deepseek-flash")
-    if model not in RATES or config.get("provider", "deepseek") != "deepseek":
+    provider = config.get("provider", "deepseek")
+    model = str(config.get("model_id", "deepseek-flash")).strip()
+    custom_openai = provider == OPENAI_COMPATIBLE
+    if custom_openai:
+        if task not in {"extract", "answer"}:
+            raise ValueError("自定义兼容通道仅适用于抽取和问答任务。")
+        if not model:
+            raise ValueError("模型名称不能为空。")
+        base_url = _normalize_openai_base_url(str(config.get("base_url") or ""))
+    elif model not in RATES or provider != "deepseek":
         raise ValueError("本通道仅支持已核价的DeepSeek型号。")
     thinking = config.get("thinking", "disabled")
     if thinking not in {"disabled", "enabled"}:
@@ -205,27 +241,37 @@ def prepare_request(
         },
         {"role": "user", "content": canonical(payload)},
     ]
-    body = {
-        "model": model,
-        "messages": messages,
-        "stream": False,
-        "response_format": {"type": "json_object"},
-        "thinking": {"type": thinking},
-        "max_tokens": max_tokens,
-        "temperature": config.get("temperature", 0),
-    }
-    if thinking == "enabled":
-        body["reasoning_effort"] = config.get("reasoning_effort", "low")
-    elif config.get("route") == BAILIAN_FLASH:
-        body["reasoning_effort"] = "none"
+    if custom_openai:
+        body = {
+            "model": model,
+            "messages": messages,
+            "stream": False,
+            "response_format": {"type": "json_object"},
+            "max_tokens": max_tokens,
+            "temperature": config.get("temperature", 0),
+        }
+    else:
+        body = {
+            "model": model,
+            "messages": messages,
+            "stream": False,
+            "response_format": {"type": "json_object"},
+            "thinking": {"type": thinking},
+            "max_tokens": max_tokens,
+            "temperature": config.get("temperature", 0),
+        }
+        if thinking == "enabled":
+            body["reasoning_effort"] = config.get("reasoning_effort", "low")
+        elif config.get("route") in BAILIAN_FLASH_ROUTES:
+            body["reasoning_effort"] = "none"
     input_bytes = len(canonical(messages).encode("utf-8"))
     if input_bytes > config.get("max_input_bytes", 200_000):
         raise InputTooLarge("模型输入超过已配置字节上限，禁止静默截断。")
     actual_config = {
-        "provider": "deepseek",
+        "provider": OPENAI_COMPATIBLE if custom_openai else "deepseek",
         "model_id": model,
         "visible_version": config.get("visible_version", "unknown"),
-        "thinking": thinking,
+        "thinking": "disabled" if custom_openai else thinking,
         "max_output_tokens": max_tokens,
         "max_output_field": "max_tokens",
         "max_retries": retries,
@@ -234,14 +280,16 @@ def prepare_request(
         "timeout_seconds": config.get("timeout_seconds", 90),
         "parameters": {k: v for k, v in body.items() if k != "messages"},
     }
-    if config.get("route") is not None:
+    if custom_openai:
+        actual_config["base_url"] = base_url
+    elif config.get("route") is not None:
         if (
             task not in {"extract", "answer"}
             or model != "deepseek-flash"
-            or config["route"] != BAILIAN_FLASH
+            or config["route"] not in BAILIAN_FLASH_ROUTES
         ):
             raise ValueError("未识别的问答模型通道。")
-        actual_config["route"] = BAILIAN_FLASH
+        actual_config["route"] = config["route"]
     identity = {
         "task": task,
         "dataset_id": dataset_id,
@@ -344,8 +392,26 @@ def _run_locked(
                 "new_requests": 0,
                 "usage": {**cached.get("usage", {}), "new_charge_upper_cny": 0},
             }
-    local_bailian = request["config"].get("route") == BAILIAN_FLASH
-    if local_bailian:
+    custom_openai = request["config"].get("provider") == OPENAI_COMPATIBLE
+    bailian_route = request["config"].get("route")
+    local_bailian = (not custom_openai) and bailian_route in BAILIAN_FLASH_ROUTES
+    if custom_openai:
+        base = _normalize_openai_base_url(str(request["config"].get("base_url") or ""))
+        endpoint = base if base.endswith("/chat/completions") else base + "/chat/completions"
+        runtime_key = _RUNTIME_API_KEY.get()
+        if not runtime_key and "deepseek.com" in (urlsplit(endpoint).hostname or "").lower():
+            runtime_key = os.environ.get("DEEPSEEK_API_KEY")
+        if not runtime_key:
+            return {
+                "status": "blocked",
+                "run_id": request["run_id"],
+                "cache_hit": False,
+                "new_requests": 0,
+                "error": "missing_api_key",
+                "attempts": [],
+            }
+        headers = {"Authorization": "Bearer " + runtime_key}
+    elif local_bailian:
         endpoint, headers = bailian_connection()
     elif os.environ.get("DEEPSEEK_API_KEY"):
         endpoint = "https://api.deepseek.com/chat/completions"
@@ -365,7 +431,7 @@ def _run_locked(
     ledger = BudgetLedger(
         budget["ledger_path"], budget.get("approved_cny"), provider_balance=provider_balance,
     )
-    in_rate, out_rate = RATES[request["body"]["model"]]
+    in_rate, out_rate = RATES.get(request["body"]["model"], (2, 8))
     upper = request["input_token_upper_bound"] * in_rate + request["body"]["max_tokens"] * out_rate
     attempts = []
     current_charge = 0
@@ -430,7 +496,7 @@ def _run_locked(
                 time.sleep(wait)
         attempt_body = copy.deepcopy(request["body"])
         if local_bailian:
-            attempt_body.update(model=BAILIAN_FLASH,
+            attempt_body.update(model=bailian_route,
                                 enable_thinking=attempt_body["thinking"]["type"] == "enabled")
         prior = attempts[-1] if attempts else {}
         prior_status = prior.get("http_status")
@@ -478,9 +544,10 @@ def _run_locked(
         result["new_requests"] += 1
         try:
             # The credential is used only as an in-memory header, never serialized.
+            local_host = (urlsplit(endpoint).hostname or "").lower() in {"127.0.0.1", "localhost"}
             with httpx.Client(
                 transport=transport, timeout=request["config"]["timeout_seconds"],
-                trust_env=not local_bailian,
+                trust_env=not (local_bailian or local_host),
             ) as http:
                 response = http.post(
                     endpoint, json=attempt_body, headers=headers,

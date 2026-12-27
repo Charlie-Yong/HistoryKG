@@ -32,11 +32,13 @@ from historykg.io import (
     write_json,
     write_manifest,
 )
+from historykg.llm import gateway
 from historykg.provenance import application_version, merge_stage_usage
 
 ROOT = Path(__file__).resolve().parents[1]
 _EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="historykg")
 _FUTURES: dict[str, concurrent.futures.Future] = {}
+_JOB_RUNTIME_KEYS: dict[str, str] = {}
 _THREAD_LOCK = threading.Lock()
 
 
@@ -122,7 +124,7 @@ def _enqueue(directory, config):
 
 def start_build(
     request: BuildRequest | dict, *, config: dict | None = None, background: bool = True,
-    prepare_only: bool = False,
+    prepare_only: bool = False, runtime_api_key: str | None = None,
 ) -> dict:
     config = load_config(config)
     request = request if isinstance(request, BuildRequest) else BuildRequest.model_validate(request)
@@ -195,6 +197,9 @@ def start_build(
         write_json(directory / "request.json", request.model_dump())
         write_json(directory / "config.json", frozen_config)
         conn.execute("INSERT INTO jobs VALUES (?,?,?,?)", (job_id, key, "queued", str(directory)))
+    if (runtime_api_key or "").strip():
+        with _THREAD_LOCK:
+            _JOB_RUNTIME_KEYS[job_id] = runtime_api_key.strip()
     if prepare_only:
         _run(directory, frozen_config, stop_after="code", estimate=True)
     elif background:
@@ -204,7 +209,13 @@ def start_build(
     return read_json(directory / "job.json")
 
 
-def resume_build(job_id: str, *, config: dict | None = None, background: bool = True) -> dict:
+def resume_build(
+    job_id: str,
+    *,
+    config: dict | None = None,
+    background: bool = True,
+    runtime_api_key: str | None = None,
+) -> dict:
     supplied_config = config is not None
     config = load_config(config)
     directory = _find(job_id, config)
@@ -216,6 +227,17 @@ def resume_build(job_id: str, *, config: dict | None = None, background: bool = 
         if config.get("database_url"):
             frozen["database_url"] = config["database_url"]
         frozen["graph"] = {**frozen.get("graph", {}), **config.get("graph", {})}
+        if (config.get("model") or {}).get("provider") == gateway.OPENAI_COMPATIBLE:
+            model_cfg = {
+                k: v
+                for k, v in config["model"].items()
+                if k.lower() not in {"api_key", "token", "deepseek_api_key", "authorization"}
+            }
+            frozen["model"] = {**frozen.get("model", {}), **model_cfg}
+            frozen["model"].pop("route", None)
+    if (runtime_api_key or "").strip():
+        with _THREAD_LOCK:
+            _JOB_RUNTIME_KEYS[job_id] = runtime_api_key.strip()
     if job.get("error", {}) and job["error"].get("code") == "extract_estimate_ready":
         job.pop("prepare_only", None)
     job.update(status="queued", error=None)
@@ -397,14 +419,17 @@ def _stage(job, directory, config):
             )
         ):
             raise StageBlocked("缺少已批准的非空模型请求/token/费用上限")
-        result = _call(
-            config["extract_module"],
-            "run_extract_stage",
-            root,
-            config={**config.get("model", {}),
-                    "full_history": profile["profile_version"] == FULL_HISTORY},
-            budget=budget,
-        )
+        with _THREAD_LOCK:
+            job_key = _JOB_RUNTIME_KEYS.get(job["job_id"])
+        with gateway.runtime_api_key(job_key):
+            result = _call(
+                config["extract_module"],
+                "run_extract_stage",
+                root,
+                config={**config.get("model", {}),
+                        "full_history": profile["profile_version"] == FULL_HISTORY},
+                budget=budget,
+            )
         return result
     if stage == "validate":
         _manifest(root, job, frozen=True)

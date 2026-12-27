@@ -125,7 +125,7 @@ def test_unready_job_does_not_offer_question(status):
     with patch("app.backend.get", return_value=job), patch("app.backend.start") as start:
         test = observed(job).run()
         assert not test.exception
-        assert [x.label for x in test.text_input] == ["仓库链接"]
+        assert [x.label for x in test.main.text_input] == ["仓库链接"]
         test.run()  # a page rerun only observes the persistent task
         start.assert_not_called()
 
@@ -136,7 +136,7 @@ def test_ready_and_partial_offer_question(status):
     with patch("app.backend.get", return_value=job):
         test = observed(job).run()
         assert not test.exception
-        assert len(test.text_input) == 2
+        assert len(test.main.text_input) == 2
 
 
 def test_url_submit_and_refresh_use_same_task():
@@ -1692,8 +1692,8 @@ def test_git_release_check_bare_sha_and_no_backticks_in_plain_labels_or_qbar():
         assert "`__version__`" not in qbar
 
 
-def test_dual_repo_lecture_tour_buttons_switch_without_widget_state_error(tmp_path, monkeypatch):
-    """Clicking cross-repo lecture tour buttons must use on_click and never raise widget errors."""
+def test_dual_repo_omits_lecture_tour_buttons_and_renders_cleanly(tmp_path, monkeypatch):
+    """Dual-repo frozen demo should render cleanly without hardcoded lecture tour buttons."""
     its_dir = tmp_path / "itsdangerous"
     blinker_dir = tmp_path / "blinker"
     its_dir.mkdir()
@@ -1715,57 +1715,49 @@ def test_dual_repo_lecture_tour_buttons_switch_without_widget_state_error(tmp_pa
     monkeypatch.setenv("HISTORYKG_DEMO_DATASET_DIR", str(its_dir))
     monkeypatch.setenv("HISTORYKG_EXTRA_DATASET_DIRS", str(blinker_dir))
 
-    def fake_explore(dataset_id, **kwargs):
-        if kwargs.get("entity_ref") == "Project":
-            return {
-                "mode": "aggregate",
-                "item": {
-                    "entity": "Project",
-                    "has_closure_data": True,
-                    "pair_count": 2,
-                    "official_closes_count": 1,
-                    "claims_to_close_count": 2,
-                    "claim_only_count": 1,
-                    "official_only_count": 0,
-                    "unmerged_claims_count": 1,
-                    "unknown_merge_count": 0,
-                    "previous_offset": None,
-                    "next_offset": None,
-                    "official_closes": [
-                        {"pr": "PR#141", "issue": "Issue#128", "merged": True, "state": "MERGED"}
-                    ],
-                    "claims_to_close": [
-                        {"pr": "PR#57", "issue": "Issue#56", "merged": False, "state": "CLOSED"}
-                    ],
-                    "graph_nodes": [],
-                    "graph_edges": [],
-                    "passages": [],
-                },
-            }
-        return {
-            "mode": "overview",
-            "repo": (
-                "pallets-eco/blinker"
-                if dataset_id == "dataset:blinker"
-                else "pallets/itsdangerous"
-            ),
-            "entity_counts": {"PullRequest": 10},
-            "relation_counts": {"Closes": 5},
-            "official_releases": ["1.9.0"],
-            "decision_status_counts": {"accepted": 1},
-            "top_developers": [],
-            "sample_files": ["src/itsdangerous/signer.py"],
-        }
+    page = AppTest.from_file("../app/main.py", default_timeout=20).run()
+    assert not page.exception
+    assert not any("导览" in b.label for b in page.button)
+    assert page.sidebar.selectbox[0].value == "DeepSeek"
 
-    with patch("app.backend.explore", side_effect=fake_explore):
+
+def test_frozen_demo_can_switch_to_new_repo_and_pass_session_api_key(tmp_path, monkeypatch):
+    """Frozen demo exposes '+ 导入新仓库' and sidebar DeepSeek/OpenAI API key settings."""
+    its_dir = tmp_path / "itsdangerous"
+    its_dir.mkdir()
+    (its_dir / "manifest.json").write_text(json.dumps({
+        "dataset_id": "dataset:its",
+        "profile_version": "full_history_v1",
+        "repo": "pallets/itsdangerous",
+        "retrieved_at": "2026-11-16T06:31:18Z",
+        "sources": [{"id": "s1"}],
+    }), encoding="utf-8")
+    monkeypatch.setenv("HISTORYKG_DEMO_DATASET_DIR", str(its_dir))
+    monkeypatch.delenv("HISTORYKG_EXTRA_DATASET_DIRS", raising=False)
+
+    with patch("app.backend.start", return_value=JOB) as start, \
+         patch("app.backend.get", return_value=JOB):
         page = AppTest.from_file("../app/main.py", default_timeout=20).run()
         assert not page.exception
-        tour_btn = next(b for b in page.button if "Blinker 关闭审计" in b.label)
-        page = tour_btn.click().run()
+        assert page.sidebar.selectbox[0].value == "DeepSeek"
+        # Enter a session API key in sidebar and switch repo selector to "+ 导入新仓库".
+        key_input = next(w for w in page.sidebar.text_input if w.label == "API Key")
+        key_input.set_value("sk-session-only-secret")
+        page.session_state["active-demo-repo"] = "+ 导入新仓库"
+        page = page.run()
         assert not page.exception
-        assert page.session_state["active-demo-repo"] == "pallets-eco/blinker"
-        assert page.session_state["dataset:blinker-workspace-mode"] == "交互图谱探查（0 费用）"
-        assert page.session_state["dataset:blinker-explorer-section"] == "官方关闭审计"
+        url_input = next(w for w in page.main.text_input if w.label == "仓库链接")
+        url_input.set_value("https://github.com/pallets/click")
+        submit_btn = next(b for b in page.main.button if b.label == "开始整理")
+        page = submit_btn.click().run()
+        assert not page.exception
+        start.assert_called_once()
+        args, kwargs = start.call_args
+        assert args == ("https://github.com/pallets/click",)
+        assert kwargs["llm_override"]["preset"] == "DeepSeek"
+        assert kwargs["llm_override"]["api_key"] == "sk-session-only-secret"
+        assert kwargs["llm_override"]["model_id"] == "deepseek-chat"
+        assert kwargs["llm_override"]["base_url"] == "https://api.deepseek.com/v1"
 
 
 def test_pr_merge_timeline_stacks_dense_cluster_without_collision():
